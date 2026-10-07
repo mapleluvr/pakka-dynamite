@@ -1,0 +1,282 @@
+/**
+ * Per-request snapshot: the host's view of the session joined with the
+ * dynamite store state, plus everything derived from them (ordinals, protected
+ * tail, per-entry tokens, turn indexes).
+ *
+ * Pure aside from reading the store file, so the runtime and the tests share
+ * exactly the same construction path.
+ */
+
+import {
+	type AccountingEntry,
+	accountTokens,
+	type TokenAccounting,
+} from "./accounting.ts";
+import {
+	ancestorIds,
+	type EntryLike,
+	isBoundaryEntry,
+	isExcludedFromContextEntry,
+	isStepStartEntry,
+	isTurnStartEntry,
+	type MessageLike,
+	ordinalMap,
+} from "./entries.ts";
+import {
+	computeProtectedTail,
+	type ProtectedConfig,
+} from "./protected-tail.ts";
+import {
+	blockReadiness,
+	coveredEntryIds,
+	type ProjectionBlock,
+	type ProjectionState,
+	type VisibleEntry,
+} from "./projection.ts";
+import { type QueueItemState, surveyQueue } from "./queue.ts";
+import {
+	type BlockRecord,
+	foldRecords,
+	readRecords,
+	type SessionIdentity,
+	type SessionIdentityInput,
+	type StoreState,
+	storePathFor,
+} from "./store.ts";
+
+export type Snapshot = {
+	identity: SessionIdentity;
+	path: string;
+	byId: Map<string, EntryLike>;
+	ordinals: Map<string, number>;
+	entryIdByOrdinal: Map<number, string>;
+	leafId: string | null;
+	state: StoreState;
+	visible: VisibleEntry[];
+	/** Messages used only to align the hook transcript, including Pi-excluded entries. */
+	alignmentEntries: VisibleEntry[];
+	visibleIds: Set<string>;
+	/**
+	 * Entry ids that are host-written summary boundaries (`/tree` branch
+	 * summaries, compaction entries): never numbered, never compressed, never
+	 * reduced, never covered (docs/ctx-runtime-model.md §7.2).
+	 */
+	boundaryIds: Set<string>;
+	protectedIds: Set<string>;
+	tokensByEntry: Map<string, number>;
+	/** Tokens per entry, with where each number came from. */
+	accounting: TokenAccounting;
+	/** Step index per visible entry (agentic steps, the compressible unit). */
+	stepByEntry: Map<string, number>;
+	currentStep: number;
+	/** Turn index per visible entry (host turn boundaries, reporting only). */
+	turnByEntry: Map<string, number>;
+	currentTurn: number;
+};
+
+export type SnapshotInput = {
+	agentDir: string;
+	session: SessionIdentityInput;
+	leafId: string | null;
+	fileEntries: EntryLike[];
+	contextEntries: EntryLike[];
+	toMessages: (entry: EntryLike) => MessageLike[];
+	/** Canonical Pi projection messages; raw messages still determine stable ordinals. */
+	toContextMessages?: (entry: EntryLike) => MessageLike[];
+	protectedTail: ProtectedConfig;
+};
+
+export function buildSnapshot(input: SnapshotInput): Snapshot {
+	const identity: SessionIdentity = {
+		agentDir: input.agentDir,
+		...input.session,
+	};
+	const byId = new Map(input.fileEntries.map((entry) => [entry.id, entry]));
+	const state = foldRecords(
+		readRecords(storePathFor(identity)),
+		ancestorIds(byId, input.leafId),
+	);
+
+	// Raw messages establish stable ordinals. Canonical messages describe the
+	// context-hook view used for steps, accounting and compression visibility.
+	const messagesByEntry = new Map<string, MessageLike[]>();
+	const messagesFor = (entry: EntryLike): MessageLike[] => {
+		const cached = messagesByEntry.get(entry.id);
+		if (cached) return cached;
+		const messages = input.toMessages(entry);
+		messagesByEntry.set(entry.id, messages);
+		return messages;
+	};
+	const contextMessagesFor = (entry: EntryLike): MessageLike[] =>
+		input.toContextMessages?.(entry) ?? messagesFor(entry);
+	const ordinals = ordinalMap(input.fileEntries, (entry) => {
+		const messages = messagesFor(entry);
+		return (
+			messages.length > 0 &&
+			!isBoundaryEntry(entry, messages) &&
+			!isExcludedFromContextEntry(messages)
+		);
+	});
+	const entryIdByOrdinal = new Map<number, string>();
+	for (const [entryId, ordinal] of ordinals)
+		entryIdByOrdinal.set(ordinal, entryId);
+
+	const visible: VisibleEntry[] = [];
+	const alignmentEntries: VisibleEntry[] = [];
+	const boundaryIds = new Set<string>();
+	const turnByEntry = new Map<string, number>();
+	const stepByEntry = new Map<string, number>();
+	const accountingEntries: AccountingEntry[] = [];
+	let turn = 0;
+	let step = 0;
+	for (const entry of input.contextEntries) {
+		const messages = contextMessagesFor(entry);
+		if (messages.length === 0) continue;
+		const boundary = isBoundaryEntry(entry, messages);
+		const excludedFromContext = isExcludedFromContextEntry(messages);
+		if (boundary) boundaryIds.add(entry.id);
+		const ordinal = ordinals.get(entry.id);
+		const visibleEntry: VisibleEntry = {
+			entryId: entry.id,
+			ordinal,
+			messages,
+			startsStep: !excludedFromContext && isStepStartEntry(entry, messages),
+			boundary,
+		};
+		alignmentEntries.push(visibleEntry);
+		if (excludedFromContext || (ordinal === undefined && !boundary)) continue;
+
+		const startsTurn = isTurnStartEntry(entry, messages);
+		if (startsTurn) turn += 1;
+		if (visibleEntry.startsStep) step += 1;
+		visible.push(visibleEntry);
+		accountingEntries.push({ entryId: entry.id, messages });
+		turnByEntry.set(entry.id, turn);
+		stepByEntry.set(entry.id, step);
+	}
+
+	// Real billing first (input + cacheRead + cacheWrite differencing), estimator
+	// only for the split inside a measured group and for unbilled entries.
+	const accounting = accountTokens({ entries: accountingEntries });
+	const tokensByEntry = accounting.tokensByEntry;
+
+	const protectedIds = computeProtectedTail(
+		visible.map((entry) => ({
+			entryId: entry.entryId,
+			startsStep: entry.startsStep,
+			tokens: tokensByEntry.get(entry.entryId) ?? 0,
+		})),
+		input.protectedTail,
+	).ids;
+
+	return {
+		identity,
+		path: storePathFor(identity),
+		byId,
+		ordinals,
+		entryIdByOrdinal,
+		leafId: input.leafId,
+		state,
+		visible,
+		alignmentEntries,
+		visibleIds: new Set(visible.map((entry) => entry.entryId)),
+		boundaryIds,
+		protectedIds,
+		tokensByEntry,
+		accounting,
+		stepByEntry,
+		currentStep: step,
+		turnByEntry,
+		currentTurn: turn,
+	};
+}
+
+/** Blocks a trigger has committed, in block order. */
+export function committedBlocks(snapshot: Snapshot): BlockRecord[] {
+	const blocks: BlockRecord[] = [];
+	for (const blockId of snapshot.state.committedBlockIds) {
+		const block = snapshot.state.blocks.get(blockId);
+		if (block) blocks.push(block);
+	}
+	return blocks.sort((a, b) => a.blockId - b.blockId);
+}
+
+export function projectionBlocks(
+	blocks: readonly BlockRecord[],
+): ProjectionBlock[] {
+	return blocks.map((block) => ({
+		blockId: block.blockId,
+		originalBlockIds: block.originalBlockIds,
+		text: block.text,
+		verified: block.verified,
+	}));
+}
+
+export function appliedBlockIds(snapshot: Snapshot): Set<number> {
+	const ids = new Set<number>();
+	for (const target of snapshot.state.applied) {
+		if (target.kind === "block") ids.add(target.blockId);
+	}
+	return ids;
+}
+
+function appliedEntryIds(snapshot: Snapshot): Set<string> {
+	const ids = new Set<string>();
+	for (const target of snapshot.state.applied) {
+		if (target.kind === "message") ids.add(target.entryId);
+	}
+	return ids;
+}
+
+export function projectionState(snapshot: Snapshot): ProjectionState {
+	return {
+		committedBlocks: projectionBlocks(committedBlocks(snapshot)),
+		reducedBlocks: appliedBlockIds(snapshot),
+		reducedEntries: appliedEntryIds(snapshot),
+	};
+}
+
+/**
+ * Verified blocks whose sources are still visible and unprotected, in block
+ * order. Blocks only become candidates as a prefix: a hole stops the scan so a
+ * later block can never overtake an earlier one.
+ */
+export function candidates(snapshot: Snapshot): BlockRecord[] {
+	const all = [...snapshot.state.blocks.values()].sort(
+		(a, b) => a.blockId - b.blockId,
+	);
+	const result: BlockRecord[] = [];
+	for (const block of all) {
+		if (snapshot.state.committedBlockIds.has(block.blockId)) continue;
+		const readiness = blockReadiness(
+			block,
+			snapshot.visibleIds,
+			snapshot.protectedIds,
+			snapshot.boundaryIds,
+			snapshot.visible,
+		);
+		if (!readiness.ready) break;
+		result.push(block);
+	}
+	return result;
+}
+
+export function surveyFor(
+	snapshot: Snapshot,
+	committed: readonly BlockRecord[],
+): { items: QueueItemState[]; queuedTokens: number } {
+	const available = new Set<number>();
+	for (const block of snapshot.state.blocks.values()) {
+		if (block.verified) available.add(block.blockId);
+	}
+	return surveyQueue({
+		pending: snapshot.state.pending,
+		visibleIds: snapshot.visibleIds,
+		protectedIds: snapshot.protectedIds,
+		boundaryIds: snapshot.boundaryIds,
+		coveredIds: coveredEntryIds(projectionBlocks(committed)),
+		tokensByEntry: snapshot.tokensByEntry,
+		availableBlockIds: available,
+		reducedBlockIds: appliedBlockIds(snapshot),
+	});
+}

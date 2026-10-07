@@ -1,0 +1,205 @@
+/**
+ * Reduce queue accounting and trigger evaluation (docs/ctx-runtime-model.md §1, §5).
+ *
+ * Queued targets only count while they are still in the raw region: visible in the
+ * request, not covered by an applied compaction block, and not inside the
+ * protected tail. The numbers come from the billed-differential accounting
+ * (src/accounting.ts), so the threshold is measured, not estimated.
+ */
+
+import type { ReduceTargetRecord, TriggerCause } from "./store.ts";
+
+/** Hard value until the queue accounting design lands. */
+export const QUEUE_THRESHOLD_TOKENS = 30000;
+
+/** Thresholds are clamped so a trigger always leaves headroom below the window. */
+export const MAX_TRIGGER_PERCENTAGE = 80;
+
+/** A queued reduce target: a raw entry or a whole compaction block. */
+export type QueueTarget = ReduceTargetRecord;
+
+export type QueueItemState = {
+	target: QueueTarget;
+	tokens: number;
+	countable: boolean;
+	reason?: "gone" | "protected" | "covered" | "boundary" | "not-ready";
+};
+
+export type OccupancyThreshold =
+	| { mode: "percentage"; percentage: number }
+	| { mode: "tokens"; tokens: number };
+
+export type ContextUsageLike = {
+	tokens?: number;
+	percent?: number;
+	contextWindow?: number;
+};
+
+/** Splits the pending queue into countable (raw region) and inert items. */
+export function surveyQueue(input: {
+	pending: readonly QueueTarget[];
+	visibleIds: ReadonlySet<string>;
+	protectedIds: ReadonlySet<string>;
+	/** Host summary boundaries: opaque material, never reduced (§7.2). */
+	boundaryIds: ReadonlySet<string>;
+	/** Raw entries replaced by an applied compaction block. */
+	coveredIds: ReadonlySet<string>;
+	/** Estimated tokens per visible raw entry id. */
+	tokensByEntry: ReadonlyMap<string, number>;
+	/** Blocks that exist and passed verification. */
+	availableBlockIds: ReadonlySet<number>;
+	reducedBlockIds: ReadonlySet<number>;
+}): { items: QueueItemState[]; queuedTokens: number } {
+	const items: QueueItemState[] = [];
+	let queuedTokens = 0;
+
+	for (const target of input.pending) {
+		if (target.kind === "block") {
+			const ready =
+				input.availableBlockIds.has(target.blockId) &&
+				!input.reducedBlockIds.has(target.blockId);
+			items.push({
+				target,
+				tokens: 0,
+				countable: ready,
+				reason: ready ? undefined : "not-ready",
+			});
+			continue;
+		}
+		const entryId = target.entryId;
+		if (!input.visibleIds.has(entryId)) {
+			items.push({ target, tokens: 0, countable: false, reason: "gone" });
+			continue;
+		}
+		if (input.boundaryIds.has(entryId)) {
+			items.push({ target, tokens: 0, countable: false, reason: "boundary" });
+			continue;
+		}
+		if (input.protectedIds.has(entryId)) {
+			items.push({ target, tokens: 0, countable: false, reason: "protected" });
+			continue;
+		}
+		if (input.coveredIds.has(entryId)) {
+			items.push({ target, tokens: 0, countable: false, reason: "covered" });
+			continue;
+		}
+		const tokens = input.tokensByEntry.get(entryId) ?? 0;
+		queuedTokens += tokens;
+		items.push({ target, tokens, countable: true });
+	}
+
+	return { items, queuedTokens };
+}
+
+export type TriggerDecision =
+	| {
+			trigger: true;
+			cause: TriggerCause;
+			details: { occupancy?: string; queuedTokens: number };
+	  }
+	| {
+			trigger: false;
+			reason: string;
+			details: { occupancy?: string; queuedTokens: number };
+	  };
+
+function occupancyState(
+	usage: ContextUsageLike | undefined,
+	threshold: OccupancyThreshold,
+): { fired: boolean; description: string } {
+	if (!usage) return { fired: false, description: "usage unavailable" };
+	const used = typeof usage.tokens === "number" ? usage.tokens : undefined;
+	const percent = typeof usage.percent === "number" ? usage.percent : undefined;
+	const window =
+		typeof usage.contextWindow === "number" ? usage.contextWindow : undefined;
+
+	if (threshold.mode === "percentage") {
+		const limit = Math.min(threshold.percentage, MAX_TRIGGER_PERCENTAGE);
+		if (percent === undefined)
+			return {
+				fired: false,
+				description: `percent unavailable (limit ${limit}%)`,
+			};
+		return {
+			fired: percent >= limit,
+			description: `${percent.toFixed(1)}% / ${limit}%`,
+		};
+	}
+
+	const limit = window
+		? Math.min(
+				threshold.tokens,
+				Math.floor(window * (MAX_TRIGGER_PERCENTAGE / 100)),
+			)
+		: threshold.tokens;
+	if (used === undefined)
+		return { fired: false, description: `tokens unavailable (limit ${limit})` };
+	return { fired: used >= limit, description: `${used} / ${limit} tokens` };
+}
+
+/**
+ * Evaluates the two "or" conditions. Occupancy wins when both fire, so the
+ * reported cause matches the more urgent reason.
+ */
+export function evaluateTrigger(input: {
+	usage: ContextUsageLike | undefined;
+	occupancy: OccupancyThreshold;
+	queuedTokens: number;
+	queueThresholdTokens?: number;
+}): TriggerDecision {
+	const queueThreshold = input.queueThresholdTokens ?? QUEUE_THRESHOLD_TOKENS;
+	const occupancy = occupancyState(input.usage, input.occupancy);
+	if (occupancy.fired) {
+		return {
+			trigger: true,
+			cause: "occupancy",
+			details: {
+				occupancy: occupancy.description,
+				queuedTokens: input.queuedTokens,
+			},
+		};
+	}
+	if (input.queuedTokens >= queueThreshold) {
+		return {
+			trigger: true,
+			cause: "reduce-threshold",
+			details: {
+				occupancy: occupancy.description,
+				queuedTokens: input.queuedTokens,
+			},
+		};
+	}
+	return {
+		trigger: false,
+		reason: `occupancy ${occupancy.description}; queued ${input.queuedTokens} < ${queueThreshold} tokens`,
+		details: {
+			occupancy: occupancy.description,
+			queuedTokens: input.queuedTokens,
+		},
+	};
+}
+
+/** Targets a trigger would apply: countable raw entries plus ready block deletions. */
+export function selectTriggerTargets(
+	items: readonly QueueItemState[],
+): QueueTarget[] {
+	const targets: QueueTarget[] = [];
+	for (const item of items) {
+		if (item.countable) targets.push(item.target);
+	}
+	return targets;
+}
+
+/**
+ * Host-parity estimate: characters / 4 over the text the provider actually
+ * receives, so bash output and summaries are counted too (dynamite uses this
+ * for the protected tail, the compression window and the queue survey).
+ */
+/**
+ * Splits the pending queue into countable (raw region) and inert items.
+ *
+ * Per-entry tokens come from `tokensByEntry`: billed-differential numbers where
+ * the provider has billed for an entry, estimates only where it has not (see
+ * src/accounting.ts). The queue length is a real measurement of what is still in
+ * the raw region, not a local guess.
+ */

@@ -1,0 +1,92 @@
+%% pi-dynamite design proposal: NOT an implementation diagram.
+%% Product-design companion: dynamite-design-notes.md.
+%% Implemented runtime contract: ctx-runtime-model.md.
+%% The multi-artifact generation, independent validation, graph navigation,
+%% source-recall workflow and empirical sidecars below are proposed only; the
+%% current plugin implements P1 summarization, request projection and reduction.
+%% Solid arrows: proposed data/control path. Dashed arrows: optional proposed work.
+flowchart TB
+    RAW[("原始 session B 与制品<br/>保留可定位原文")]
+    FRAME["原文快照与目标区间<br/>各段前文 W_i + 目标 B_i<br/>G 可无；E 按需只读取证"]
+    RAW --> FRAME
+
+    subgraph GENERATE["Proposed: original-text backfill and multi-artifact generation"]
+        C1["Compresser 1<br/>W_1 + B_1 + E_1"]
+        C2["Compresser 2<br/>W_2 + B_2 + E_2"]
+        CN["Compresser n<br/>W_n + B_n + E_n"]
+        SUBMIT["每段独立受控提交<br/>P1 / P2 图 + P3 注释 / P4<br/>绑定原文范围与读取依据"]
+        C1 --> SUBMIT
+        C2 --> SUBMIT
+        CN --> SUBMIT
+    end
+    FRAME --> C1
+    FRAME --> C2
+    FRAME --> CN
+
+    subgraph VERIFY["Proposed: independent validation and adoption"]
+        P1["P1 正文候选<br/>不是四档长度互换"]
+        CHECK["局部保真校验可并行<br/>有相关 H 时再检查组合视图<br/>区分历史、E 支持的现状与推断"]
+        PASS{"P1 校验通过且仍适用？"}
+        APPLY["仅应用确认范围<br/>保留原文及最新尾部<br/>不自动恢复已 reduce 的旧前缀"]
+        REPAIR["损伤：有界修补后重验<br/>不确定或超时：不冒充通过<br/>按预算保留有效视图或明确降级"]
+        H[("校对对象 H<br/>旧摘要或本批相关候选<br/>不是生成前置输入")]
+        P1 --> CHECK
+        H -.->|相关组合校验使用；局部校验不等待| CHECK
+        CHECK --> PASS
+        PASS -->|是| APPLY
+        PASS -->|否| REPAIR
+        REPAIR -.->|有余量：从对应原文修补| SUBMIT
+    end
+    SUBMIT -->|逐段 P1| P1
+    FRAME -->|原文、G、E 与快照尾部| CHECK
+
+    subgraph NAV["Proposed: external navigation artifacts"]
+        LOCAL[("P2 + P3<br/>局部变化/流程图及注释<br/>关联原文和证据")]
+        P4[("P4<br/>轻量识别与定位线索")]
+        MERGE["另一个异步 Agent<br/>合并相关局部图<br/>具体算法以后讨论"]
+        GRAPH[("Session 事实工作进展图<br/>可视化及快速分析依据<br/>可按局部查询，不要求全图常驻")]
+        LOOKUP["按需查询局部图、注释或线索<br/>grep / rg / embedding 等定位<br/>必要时读回本 session 原文片段<br/>结果返回发起者；入口实现待定"]
+        LOCAL --> MERGE
+        MERGE --> GRAPH
+        LOCAL --> LOOKUP
+        GRAPH --> LOOKUP
+        P4 --> LOOKUP
+    end
+    SUBMIT -->|逐段图与注释| LOCAL
+    SUBMIT -->|逐段简短线索| P4
+
+    subgraph RUNTIME["Proposed: working-set reduction and source recall"]
+        MAIN["Main Tool Loop<br/>当前所需 P1 + 原文尾部<br/>拥有图与原文的查询入口"]
+        REDUCE["Compressed history overloaded<br/>主模型自主选择可删 P1 前缀<br/>宿主 reduce：仅移出后续请求"]
+        NEED["后续工作需要前文<br/>主模型自行决定是否与如何检索"]
+        MAIN --> REDUCE
+        REDUCE -->|实际请求减量| MAIN
+        MAIN -->|出现信息需要时| NEED
+    end
+    APPLY --> MAIN
+    MAIN -->|追加原始轨迹| RAW
+    NEED --> LOOKUP
+    RAW -->|按需取原始内容| LOOKUP
+    LOOKUP -->|主模型发起：局部工具结果| MAIN
+    MAIN -.->|查询历史脉络| LOOKUP
+
+    EXPERIENCE["外部经历提升 Agent<br/>复用图和线索并按需核查原文<br/>候选经历不等于已晋升经验<br/>不阻塞 P1、reduce 或回源"]
+    GRAPH -.->|工作脉络| EXPERIENCE
+    P4 -.->|候选线索| EXPERIENCE
+    EXPERIENCE -.->|使用同类检索入口| LOOKUP
+    LOOKUP -.->|外部 Agent 发起：结果仅返回外部| EXPERIENCE
+
+    MEASURE["可选量化旁路：不增加每次操作的审批关卡<br/>固定 E：P1 表示保留；另测 Agentic 取证价值<br/>冷启动：首次采用、完整覆盖、并发与总费用<br/>真实 reduce 续跑：自主检索触发、定位、任务结果<br/>另计图生成/合并、检索、重复回源与维护成本"]
+    CHECK -.->|校验诊断不是无损证明| MEASURE
+    MAIN -.-> MEASURE
+
+    classDef runtime fill:#eef6f8,stroke:#286579,color:#162c34;
+    classDef storage fill:#f0f2f4,stroke:#65717a,color:#222c33;
+    classDef decision fill:#fff5d9,stroke:#927221,color:#40300c;
+    classDef caution fill:#fff0ee,stroke:#a6574b,color:#49221e;
+    classDef auxiliary fill:#eef7ee,stroke:#527e55,color:#233d25;
+    class FRAME,C1,C2,CN,SUBMIT,P1,CHECK,APPLY,MAIN runtime;
+    class RAW,H,LOCAL,P4,GRAPH storage;
+    class PASS,REDUCE,NEED decision;
+    class REPAIR caution;
+    class MERGE,LOOKUP,EXPERIENCE,MEASURE auxiliary;

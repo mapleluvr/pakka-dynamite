@@ -1,0 +1,24 @@
+{
+  "name": "pi-dynamite",
+  "version": "0.1.0",
+  "description": "Asynchronous context projection, compaction, and reduction for Pi Coding Agent.",
+  "type": "module",
+  "keywords": ["pi-package", "pi", "context", "compaction"],
+  "files": ["index.ts", "src/**", "docs/**", "README.md"],
+  "pi": {
+    "extensions": ["./index.ts"]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "scripts": {
+    "test": "node --test --experimental-strip-types --disable-warning=ExperimentalWarning tests/*.test.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-tui": "*",
+    "@types/node": "^22.20.3",
+    "typescript": "^5.9.3"
+  }
+}

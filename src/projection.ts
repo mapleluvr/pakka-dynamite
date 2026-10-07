@@ -1,0 +1,393 @@
+/**
+ * Request-assembly projection.
+ *
+ * Everything the model sees is decided here (docs/ctx-runtime-model.md §3):
+ * finished `[Compaction:N]` blocks replace the raw MessageBlocks they were
+ * generated from, reduced compaction blocks disappear, reduced raw messages are
+ * blanked in place, and every remaining raw message carries its `[#N]` ordinal.
+ *
+ * The stored trajectory is never touched; the host rebuilds it unchanged on the
+ * next materialization.
+ *
+ * Pure module: no host imports, so the unit tests run under plain Node.
+ */
+
+import {
+	blankVisibleText,
+	markedText,
+	type MessageLike,
+	sameMessage,
+	tagVisibleText,
+} from "./entries.ts";
+import { intersectsProtected } from "./protected-tail.ts";
+
+export type ProjectionBlock = {
+	blockId: number;
+	originalBlockIds: string[];
+	text: string;
+	verified: boolean;
+};
+
+export type ProjectionState = {
+	/**
+	 * Blocks **committed by a trigger**, in block order. Candidates that no
+	 * trigger has committed yet stay out of the request: substitution happens at
+	 * trigger time only (docs/ctx-runtime-model.md §3).
+	 */
+	committedBlocks: ProjectionBlock[];
+	/** Block ids deleted by a reduce trigger. */
+	reducedBlocks: ReadonlySet<number>;
+	/** Raw entry ids blanked by a reduce trigger. */
+	reducedEntries: ReadonlySet<string>;
+};
+
+export type VisibleEntry = {
+	entryId: string;
+	ordinal: number | undefined;
+	messages: MessageLike[];
+	/**
+	 * Step boundary, computed once in the snapshot (`isStepStartEntry`): the
+	 * window and the protected tail must agree with the step indexes the request
+	 * is projected with. A step is the smallest compressible unit — an assistant
+	 * response plus the tool results it asked for.
+	 */
+	startsStep: boolean;
+	/**
+	 * True for host-written summaries (`/tree` branch summaries, compaction
+	 * entries): opaque boundaries that are never tagged, never covered and never
+	 * reduced (docs/ctx-runtime-model.md §7.2).
+	 */
+	boundary: boolean;
+};
+
+export type PendingBlockReason =
+	| "unverified"
+	| "missing-source"
+	| "boundary-source"
+	| "protected"
+	| "incomplete-tool-pair"
+	| "out-of-prefix";
+export type ProjectionOutcome = {
+	messages: MessageLike[];
+	/** Blocks actually substituted into this request. */
+	appliedBlockIds: number[];
+	/** Blocks held back, with the reason. */
+	pendingBlocks: { blockId: number; reason: PendingBlockReason }[];
+	/** Entries blanked in this request. */
+	omittedEntries: string[];
+	/** Messages that received or already had an `[#N]` tag. */
+	tagged: number;
+	/** False when the incoming messages did not match the entry-derived ones. */
+	aligned: boolean;
+};
+
+function blockMarker(blockId: number): string {
+	return `[Compaction:${blockId}]`;
+}
+
+/** Raw entries replaced by the given (committed) blocks. */
+export function coveredEntryIds(
+	blocks: readonly ProjectionBlock[],
+): Set<string> {
+	const ids = new Set<string>();
+	for (const block of blocks) {
+		for (const entryId of block.originalBlockIds) ids.add(entryId);
+	}
+	return ids;
+}
+
+/** A compaction block becomes one user-role message, as the host does for summaries. */
+function blockMessage(block: ProjectionBlock, timestamp?: number): MessageLike {
+	return {
+		role: "user",
+		content: [
+			{ type: "text", text: `${blockMarker(block.blockId)}\n${block.text}` },
+		],
+		timestamp: timestamp ?? Date.now(),
+	};
+}
+
+/**
+ * Aligns the incoming request messages with the messages derived from the
+ * visible entries. Returns the entry id per incoming index, or undefined when
+ * the two sequences diverge.
+ */
+function alignMessages(
+	incoming: readonly MessageLike[],
+	expected: readonly { entryId: string; messages: MessageLike[] }[],
+): { ok: true; perIndex: (string | undefined)[] } | { ok: false; at: number } {
+	const perIndex: (string | undefined)[] = [];
+	const expectedCount = expected.reduce(
+		(sum, entry) => sum + entry.messages.length,
+		0,
+	);
+	let cursor = 0;
+	for (const entry of expected) {
+		for (const message of entry.messages) {
+			const actual = incoming[cursor];
+			if (!actual || !sameMessage(actual, message))
+				return { ok: false, at: cursor };
+			perIndex.push(entry.entryId);
+			cursor += 1;
+		}
+	}
+	for (let index = expectedCount; index < incoming.length; index += 1)
+		perIndex.push(undefined);
+	return { ok: true, perIndex };
+}
+
+/**
+ * Readiness of a block for the request: verified, every source still visible,
+ * none of them protected, and none of them a boundary summary. This is the
+ * single policy shared by the projection prefix and the compressor's candidate
+ * scan.
+ */
+function nativeToolCallIds(message: MessageLike): string[] {
+	if (message.role !== "assistant" || !Array.isArray(message.content))
+		return [];
+	return message.content.flatMap((part) =>
+		part &&
+		typeof part === "object" &&
+		part.type === "toolCall" &&
+		typeof part.id === "string"
+			? [part.id]
+			: [],
+	);
+}
+
+function nativeToolResultId(message: MessageLike): string | undefined {
+	return message.role === "toolResult" && typeof message.toolCallId === "string"
+		? message.toolCallId
+		: undefined;
+}
+
+/**
+ * Checks Pi-native call/result associations in the current visible projection.
+ * A block must cover both sides of every association it touches.
+ */
+function hasCompleteNativeToolPairs(
+	block: ProjectionBlock,
+	visible: readonly VisibleEntry[],
+): boolean {
+	const covered = new Set(block.originalBlockIds);
+	const calls = new Map<string, Set<string>>();
+	const results = new Map<string, Set<string>>();
+	for (const entry of visible) {
+		for (const message of entry.messages) {
+			for (const callId of nativeToolCallIds(message)) {
+				const ids = calls.get(callId) ?? new Set<string>();
+				ids.add(entry.entryId);
+				calls.set(callId, ids);
+			}
+			const resultId = nativeToolResultId(message);
+			if (!resultId) continue;
+			const ids = results.get(resultId) ?? new Set<string>();
+			ids.add(entry.entryId);
+			results.set(resultId, ids);
+		}
+	}
+
+	const ids = new Set([...calls.keys(), ...results.keys()]);
+	for (const id of ids) {
+		const callEntries = calls.get(id) ?? new Set<string>();
+		const resultEntries = results.get(id) ?? new Set<string>();
+		if (callEntries.size === 0 || resultEntries.size === 0) continue;
+		const associated = [...callEntries, ...resultEntries];
+		const coveredCount = associated.filter((entryId) => covered.has(entryId)).length;
+		if (coveredCount > 0 && coveredCount < associated.length) return false;
+	}
+	return true;
+}
+
+export function blockReadiness(
+	block: ProjectionBlock,
+	visibleIds: ReadonlySet<string>,
+	protectedIds: ReadonlySet<string>,
+	boundaryIds: ReadonlySet<string>,
+	visible: readonly VisibleEntry[] = [],
+): { ready: true } | { ready: false; reason: PendingBlockReason } {
+	if (!block.verified) return { ready: false, reason: "unverified" };
+	if (!block.originalBlockIds.every((id) => visibleIds.has(id)))
+		return { ready: false, reason: "missing-source" };
+	// A block written before the boundary rule existed (or by an older build) may
+	// claim a host summary as its source: it must never apply again.
+	if (intersectsProtected(block.originalBlockIds, boundaryIds))
+		return { ready: false, reason: "boundary-source" };
+	if (intersectsProtected(block.originalBlockIds, protectedIds))
+		return { ready: false, reason: "protected" };
+	if (!hasCompleteNativeToolPairs(block, visible))
+		return { ready: false, reason: "incomplete-tool-pair" };
+	return { ready: true };
+}
+
+/**
+ * Decides which committed blocks land in this request: the longest prefix whose
+ * source entries are all visible, none of which sits in the protected tail, and
+ * none of which is a boundary summary.
+ */
+function selectAppliedBlocks(
+	blocks: readonly ProjectionBlock[],
+	visible: readonly VisibleEntry[],
+	visibleIds: ReadonlySet<string>,
+	protectedIds: ReadonlySet<string>,
+	boundaryIds: ReadonlySet<string>,
+): {
+	applied: ProjectionBlock[];
+	pending: { blockId: number; reason: PendingBlockReason }[];
+} {
+	const ordered = [...blocks].sort((a, b) => a.blockId - b.blockId);
+	const applied: ProjectionBlock[] = [];
+	const pending: { blockId: number; reason: PendingBlockReason }[] = [];
+	let prefixClosed = false;
+
+	for (const block of ordered) {
+		if (prefixClosed) {
+			pending.push({ blockId: block.blockId, reason: "out-of-prefix" });
+			continue;
+		}
+		const readiness = blockReadiness(
+			block,
+			visibleIds,
+			protectedIds,
+			boundaryIds,
+			visible,
+		);
+		if (!readiness.ready) {
+			pending.push({ blockId: block.blockId, reason: readiness.reason });
+			prefixClosed = true;
+			continue;
+		}
+		applied.push(block);
+	}
+	return { applied, pending };
+}
+
+/**
+ * Projects the request. When alignment fails the incoming messages are returned
+ * unchanged and `aligned` is false: a mis-aligned request must not be rewritten.
+ */
+export function project(input: {
+	messages: MessageLike[];
+	visible: VisibleEntry[];
+	/** Messages used only to align context-hook entries that are not model-visible. */
+	alignmentEntries?: VisibleEntry[];
+	state: ProjectionState;
+	protectedIds: ReadonlySet<string>;
+	/** Entry ids that are host-written summary boundaries (never rewritten). */
+	boundaryIds: ReadonlySet<string>;
+}): ProjectionOutcome {
+	const { messages, visible, state, protectedIds, boundaryIds } = input;
+	const visibleIds = new Set(visible.map((entry) => entry.entryId));
+	const ordinalByEntry = new Map(
+		visible.map((entry) => [entry.entryId, entry.ordinal]),
+	);
+
+	const { applied, pending } = selectAppliedBlocks(
+		state.committedBlocks,
+		visible,
+		visibleIds,
+		protectedIds,
+		boundaryIds,
+	);
+	// Every applied block owns its source entries, including reduced ones: a
+	// deleted block must not resurrect the raw messages it replaced.
+	const blockByEntry = new Map<string, ProjectionBlock>();
+	const reducedApplied = new Set<number>();
+	for (const block of applied) {
+		if (state.reducedBlocks.has(block.blockId)) reducedApplied.add(block.blockId);
+		for (const entryId of block.originalBlockIds) {
+			if (!blockByEntry.has(entryId)) blockByEntry.set(entryId, block);
+		}
+	}
+
+	const alignmentEntries = input.alignmentEntries ?? visible;
+	const alignment = alignMessages(
+		messages,
+		alignmentEntries.map((entry) => ({
+			entryId: entry.entryId,
+			messages: entry.messages,
+		})),
+	);
+	if (!alignment.ok) {
+		return {
+			messages,
+			appliedBlockIds: [],
+			pendingBlocks: pending,
+			omittedEntries: [],
+			tagged: 0,
+			aligned: false,
+		};
+	}
+
+	const out: MessageLike[] = [];
+	const emittedBlocks = new Set<number>();
+	const omittedEntries: string[] = [];
+	let tagged = 0;
+	const totalExpected = alignmentEntries.reduce(
+		(sum, entry) => sum + entry.messages.length,
+		0,
+	);
+
+	for (let index = 0; index < messages.length; index += 1) {
+		const message = messages[index];
+		if (index >= totalExpected) {
+			out.push(message);
+			continue;
+		}
+		const entryId = alignment.perIndex[index];
+		if (!entryId) {
+			out.push(message);
+			continue;
+		}
+
+		// Opaque summaries and hook-only messages are passed through unchanged.
+		if (boundaryIds.has(entryId) || !visibleIds.has(entryId)) {
+			out.push(message);
+			continue;
+		}
+
+		const block = blockByEntry.get(entryId);
+		if (block) {
+			if (emittedBlocks.has(block.blockId)) continue;
+			emittedBlocks.add(block.blockId);
+			if (reducedApplied.has(block.blockId)) continue;
+			out.push(blockMessage(block, message.timestamp));
+			continue;
+		}
+
+		const ordinal = ordinalByEntry.get(entryId);
+		if (ordinal === undefined) {
+			out.push(message);
+			continue;
+		}
+
+		if (state.reducedEntries.has(entryId)) {
+			omittedEntries.push(entryId);
+			const omittedMarker = `[#${ordinal} omitted]`;
+			if (markedText(message) === omittedMarker) {
+				out.push(message);
+				continue;
+			}
+			out.push(blankVisibleText(message, omittedMarker));
+			continue;
+		}
+
+		const marker = `[#${ordinal}] `;
+		if (markedText(message).startsWith(marker)) {
+			out.push(message);
+			tagged += 1;
+			continue;
+		}
+		out.push(tagVisibleText(message, marker));
+		tagged += 1;
+	}
+
+	return {
+		messages: out,
+		appliedBlockIds: applied.map((block) => block.blockId),
+		pendingBlocks: pending,
+		omittedEntries,
+		tagged,
+		aligned: true,
+	};
+}
