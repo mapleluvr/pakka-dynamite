@@ -1,4 +1,6 @@
-/** Headless engine exports only. Host installation is an explicit integrator adapter. */
+/** Governed default Pakka service and host-neutral async engine exports. */
+export { createDynamite, createDynamiteTool, DEFAULT_STRATEGY_ID } from "./src/pakka-adapter.ts";
+export type { DynamiteOptions, DynamiteService } from "./src/pakka-adapter.ts";
 export { DynamiteRuntime } from "./src/runtime.ts";
 export type { QueueResult, FlushResult, DynamiteStatus, CompressionTrigger, CompressionModelAttempt } from "./src/runtime.ts";
 export type { HostBase, HostView, RuntimeFrame, RuntimeLifecycle, RuntimePorts, CompressionScope, CompressionJob, InferenceRequest, ModelIdentity, AppendReceipt, ProjectionResult, EntryPatch, SummaryRange } from "./src/ports.ts";

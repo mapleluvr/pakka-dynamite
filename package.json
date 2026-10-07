@@ -12,16 +12,23 @@
       "import": "./dist/index.js"
     }
   },
-  "files": ["dist/**", "docs/ENGINE-PORTS.md", "examples/headless.mjs"],
+  "files": ["dist/**", "docs/ENGINE-PORTS.md", "examples/headless.mjs", "examples/local-pakka.mjs", "README.md"],
   "scripts": {
-    "test": "node --test --experimental-strip-types --disable-warning=ExperimentalWarning tests/*.test.mjs",
+    "bootstrap:host": "node scripts/bootstrap-host.mjs",
+    "test": "node scripts/test.mjs",
+    "test:integration": "node scripts/test.mjs --integration",
     "typecheck": "tsc --noEmit",
     "build": "tsc -p tsconfig.build.json",
     "example": "node examples/headless.mjs",
+    "example:pakka": "node examples/local-pakka.mjs",
     "smoke:package": "npm run build && node scripts/package-smoke.mjs",
     "pack:check": "npm pack --dry-run"
   },
+  "peerDependencies": {
+    "@pakka/agent": "0.1.0"
+  },
   "devDependencies": {
+    "@pakka/agent": "file:artifacts/dependencies/pakka-agent-0.1.0.tgz",
     "@earendil-works/pi-ai": "1.0.3",
     "@earendil-works/pi-coding-agent": "1.0.3",
     "@earendil-works/pi-tui": "1.0.3",
