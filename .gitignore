@@ -1,4 +1,8 @@
 node_modules/
+dist/
+artifacts/
+.pi/subagents/
+*.tgz
 .cache/
 coverage/
 *.tsbuildinfo
