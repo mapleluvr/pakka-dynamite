@@ -19,6 +19,7 @@ import {
 	sameMessage,
 	tagVisibleText,
 } from "./entries.ts";
+import { contentFingerprint } from "./compressor.ts";
 import { intersectsProtected } from "./protected-tail.ts";
 
 export type ProjectionBlock = {
@@ -26,6 +27,11 @@ export type ProjectionBlock = {
 	originalBlockIds: string[];
 	text: string;
 	verified: boolean;
+	sourceFingerprint?: string;
+	sourceContentVersions?: string[];
+	contextContentVersions?: string[];
+	contextEntryIds?: string[];
+	contextFingerprint?: string;
 };
 
 export type ProjectionState = {
@@ -58,10 +64,13 @@ export type VisibleEntry = {
 	 * reduced (docs/ctx-runtime-model.md §7.2).
 	 */
 	boundary: boolean;
+	/** Host fingerprint includes effective source/edit identity, not just text. */
+	contentVersion?: string;
 };
 
 export type PendingBlockReason =
 	| "unverified"
+	| "content-changed"
 	| "missing-source"
 	| "boundary-source"
 	| "protected"
@@ -199,6 +208,20 @@ function hasCompleteNativeToolPairs(
 	return true;
 }
 
+export function blockContentMatches(block: ProjectionBlock, visible: readonly VisibleEntry[]): boolean {
+	const resolve = (ids: readonly string[]): MessageLike[] | undefined => {
+		const indexes = ids.map((id) => visible.findIndex((entry) => entry.entryId === id));
+		if (indexes.some((index, at) => index < 0 || (at > 0 && index !== indexes[at - 1] + 1))) return undefined;
+		return indexes.flatMap((index) => visible[index].messages);
+	};
+	const versionsMatch = (ids: readonly string[], versions: readonly string[]) => ids.length === versions.length && ids.every((id, index) => visible.find((entry) => entry.entryId === id)?.contentVersion === versions[index]);
+	if (block.sourceContentVersions && !versionsMatch(block.originalBlockIds, block.sourceContentVersions)) return false;
+	if (block.contextContentVersions && !versionsMatch(block.contextEntryIds ?? [], block.contextContentVersions)) return false;
+	if (block.sourceFingerprint && contentFingerprint(resolve(block.originalBlockIds) ?? []) !== block.sourceFingerprint) return false;
+	if (block.contextFingerprint && contentFingerprint(resolve(block.contextEntryIds ?? []) ?? []) !== block.contextFingerprint) return false;
+	return true;
+}
+
 export function blockReadiness(
 	block: ProjectionBlock,
 	visibleIds: ReadonlySet<string>,
@@ -217,6 +240,7 @@ export function blockReadiness(
 		return { ready: false, reason: "protected" };
 	if (!hasCompleteNativeToolPairs(block, visible))
 		return { ready: false, reason: "incomplete-tool-pair" };
+	if (!blockContentMatches(block, visible)) return { ready: false, reason: "content-changed" };
 	return { ready: true };
 }
 
@@ -225,7 +249,7 @@ export function blockReadiness(
  * source entries are all visible, none of which sits in the protected tail, and
  * none of which is a boundary summary.
  */
-function selectAppliedBlocks(
+export function selectAppliedBlocks(
 	blocks: readonly ProjectionBlock[],
 	visible: readonly VisibleEntry[],
 	visibleIds: ReadonlySet<string>,

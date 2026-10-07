@@ -1,4 +1,8 @@
-# pi-dynamite
+# Historical Pi Documentation
+
+This README below describes the pre-migration Pi extension, not the current package API. The package root now exports an import-safe headless engine with no Pi extension registration or filesystem/auth acquisition. See [Engine Port Handoff](docs/ENGINE-PORTS.md) and `examples/headless.mjs` for the current component contract. Final Pakka installation instructions belong to the integrator.
+
+## pi-dynamite (Historical)
 
 A Pi Coding Agent extension that projects an append-only session into a smaller request context. It asynchronously summarizes eligible history into sidecar blocks, then substitutes those blocks and applies queued reductions at the next context trigger. The original session transcript is not rewritten.
 

@@ -2,22 +2,28 @@
   "name": "@pakka/dynamite",
   "private": true,
   "version": "0.1.0",
-  "description": "Asynchronous context projection, compaction, and reduction for Pi Coding Agent.",
+  "description": "Headless Dynamite strategy engine for a governed Pakka host.",
   "type": "module",
-  "keywords": ["pi-package", "pi", "context", "compaction"],
-  "files": ["index.ts", "src/**", "docs/**", "README.md"],
-  "pi": {
-    "extensions": ["./index.ts"]
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
   },
-  "peerDependencies": {
-    "@earendil-works/pi-ai": "1.0.3",
-    "@earendil-works/pi-coding-agent": "1.0.3"
-  },
+  "files": ["dist/**", "docs/ENGINE-PORTS.md", "examples/headless.mjs"],
   "scripts": {
     "test": "node --test --experimental-strip-types --disable-warning=ExperimentalWarning tests/*.test.mjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "example": "node examples/headless.mjs",
+    "smoke:package": "npm run build && node scripts/package-smoke.mjs",
+    "pack:check": "npm pack --dry-run"
   },
   "devDependencies": {
+    "@earendil-works/pi-ai": "1.0.3",
+    "@earendil-works/pi-coding-agent": "1.0.3",
     "@earendil-works/pi-tui": "1.0.3",
     "@earendil-works/pi-agent-core": "1.0.3",
     "@earendil-works/chord": "1.0.3",

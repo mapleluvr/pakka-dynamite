@@ -4,14 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { writeConfig } from "../src/config.ts";
-import { DynamiteRuntime } from "../src/runtime.ts";
+import { writeConfig } from "./helpers/fs-config.ts";
+import { DynamiteRuntime } from "./helpers/runtime.mjs";
 import {
 	appendRecords,
 	makeHeader,
 	readRecords,
 	storePathFor,
-} from "../src/store.ts";
+} from "./helpers/fs-store.ts";
 import { createReduceTool } from "../src/tool.ts";
 
 const SESSION_ID = "01a0ae12-dc6d-7025-8205-1fca30eb40c1";
@@ -87,9 +87,9 @@ function setup({ entries = conversation(), usage } = {}) {
 
 const texts = (messages) => messages.map((entry) => entry.content[0].text);
 
-test("context hook tags every raw message with its ordinal", () => {
+test("context hook tags every raw message with its ordinal", async () => {
 	const { view, runtime, entries } = setup();
-	const projected = runtime.onContext(
+	const projected = await runtime.onContext(
 		entries.map((entry) => entry.message),
 		view,
 	);
@@ -101,9 +101,9 @@ test("context hook tags every raw message with its ordinal", () => {
 	]);
 });
 
-test("reduce marks wait for a trigger, then apply", () => {
+test("reduce marks wait for a trigger, then apply", async () => {
 	const { agentDir, view, runtime, entries } = setup();
-	const result = runtime.reduce([{ kind: "message", ordinal: 2 }], "user", view);
+	const result = await runtime.reduce([{ kind: "message", ordinal: 2 }], "user", view);
 	assert.deepEqual(
 		result.accepted.map((entry) => entry.label),
 		["#2"],
@@ -111,7 +111,7 @@ test("reduce marks wait for a trigger, then apply", () => {
 	assert.deepEqual(result.rejected, []);
 
 	// Below the queue threshold: the mark is queued, not applied.
-	const quiet = runtime.onContext(
+	const quiet = await runtime.onContext(
 		entries.map((entry) => entry.message),
 		view,
 	);
@@ -124,23 +124,23 @@ test("reduce marks wait for a trigger, then apply", () => {
 		protectedTail: { steps: 1, tokens: 1 },
 		queueThresholdTokens: 1,
 	});
-	const triggered = runtime.onContext(
+	const triggered = await runtime.onContext(
 		entries.map((entry) => entry.message),
 		view,
 	);
 	assert.equal(texts(triggered)[1], "[#2 omitted]");
 
 	// …and the application is persisted for later requests.
-	const later = runtime.onContext(
+	const later = await runtime.onContext(
 		entries.map((entry) => entry.message),
 		view,
 	);
 	assert.equal(texts(later)[1], "[#2 omitted]");
 });
 
-test("a target inside the protected tail is queued but does not count", () => {
+test("a target inside the protected tail is queued but does not count", async () => {
 	const { view, runtime } = setup();
-	const result = runtime.reduce(
+	const result = await runtime.reduce(
 		[{ kind: "message", ordinal: 4 }],
 		"model",
 		view,
@@ -151,12 +151,12 @@ test("a target inside the protected tail is queued but does not count", () => {
 		{ label: "#4", target: { kind: "message", entryId: "e4" } },
 	]);
 	assert.deepEqual(result.rejected, []);
-	assert.match(runtime.info(view), /queue 1 item\(s\) ≈0\//);
+	assert.match(await runtime.info(view), /queue 1 item\(s\) ≈0\//);
 });
 
-test("unknown ordinals and unknown blocks are rejected", () => {
+test("unknown ordinals and unknown blocks are rejected", async () => {
 	const { view, runtime } = setup();
-	const result = runtime.reduce(
+	const result = await runtime.reduce(
 		[
 			{ kind: "message", ordinal: 99 },
 			{ kind: "block", blockId: 7 },
@@ -171,16 +171,16 @@ test("unknown ordinals and unknown blocks are rejected", () => {
 	]);
 });
 
-test("flush applies a queued reduce even without a candidate", () => {
+test("flush applies a queued reduce even without a candidate", async () => {
 	// A flush is one standard trigger: it may run on the queue alone, with no
 	// finished block to commit.
 	const { view, runtime, entries, storePath } = setup();
-	runtime.reduce([{ kind: "message", ordinal: 2 }], "user", view);
-	const result = runtime.flush(view);
+	await runtime.reduce([{ kind: "message", ordinal: 2 }], "user", view);
+	const result = await runtime.flush(view);
 	assert.equal(result.ok, true);
 	assert.match(result.message, /1 reduce item\(s\)/);
 
-	const projected = runtime.onContext(
+	const projected = await runtime.onContext(
 		entries.map((entry) => entry.message),
 		view,
 	);
@@ -198,25 +198,25 @@ test("flush applies a queued reduce even without a candidate", () => {
 	assert.equal(applied[0].trigger, "flush");
 });
 
-test("flush with nothing applicable refuses and writes nothing", () => {
+test("flush with nothing applicable refuses and writes nothing", async () => {
 	const { view, runtime, storePath } = setup();
 	const before = readRecords(storePath).length;
-	const result = runtime.flush(view);
+	const result = await runtime.flush(view);
 	assert.equal(result.ok, false);
 	assert.match(result.message, /nothing to flush/);
 	assert.equal(readRecords(storePath).length, before);
 
 	// A target that is not countable (inside the protected tail) is not something
 	// a flush can apply either: it stays queued for later.
-	runtime.reduce([{ kind: "message", ordinal: 4 }], "user", view);
+	await runtime.reduce([{ kind: "message", ordinal: 4 }], "user", view);
 	const queued = readRecords(storePath).length;
-	const withTailOnly = runtime.flush(view);
+	const withTailOnly = await runtime.flush(view);
 	assert.equal(withTailOnly.ok, false);
 	assert.match(withTailOnly.message, /nothing to flush/);
 	assert.equal(readRecords(storePath).length, queued);
 });
 
-test("flush commits a finished block and later requests use it", () => {
+test("flush commits a finished block and later requests use it", async () => {
 	const { view, runtime, entries, storePath } = setup();
 	const header = makeHeader(
 		{
@@ -238,6 +238,8 @@ test("flush commits a finished block and later requests use it", () => {
 				atHostEntryId: "e4",
 				blockId: 1,
 				originalBlockIds: ["e1", "e2"],
+				sourceFingerprint: "e67051cfcc54d52738a876600885e71eb19911bcd7a27df7f644ec3d09de0188",
+				sourceContentVersions: ["68e512360aa40485d445860b4411e49419f82f78268e491c8b3e6eab8c5d0791", "c531bbc5ba5e5b6a0f4932051d6ff2001206427aab3eab527449c6787281bfd7"],
 				text: "turn one in short",
 				runId: "run-1",
 				verified: true,
@@ -247,7 +249,7 @@ test("flush commits a finished block and later requests use it", () => {
 	);
 
 	// Committed? No: an uncommitted candidate must not appear in the request.
-	const beforeFlush = runtime.onContext(
+	const beforeFlush = await runtime.onContext(
 		entries.map((entry) => entry.message),
 		view,
 	);
@@ -256,11 +258,11 @@ test("flush commits a finished block and later requests use it", () => {
 		"[#2] first answer",
 	]);
 
-	const result = runtime.flush(view);
+	const result = await runtime.flush(view);
 	assert.equal(result.ok, true);
 	assert.match(result.message, /Compaction:1/);
 
-	const afterFlush = runtime.onContext(
+	const afterFlush = await runtime.onContext(
 		entries.map((entry) => entry.message),
 		view,
 	);
@@ -282,7 +284,7 @@ test("flush commits a finished block and later requests use it", () => {
 	assert.equal(cursors[0].compressedThroughStep, 2);
 });
 
-test("store records from an abandoned branch are ignored", () => {
+test("store records from an abandoned branch are ignored", async () => {
 	const entries = conversation();
 	const { view, runtime, storePath, agentDir } = setup({ entries });
 	const header = makeHeader(
@@ -316,28 +318,27 @@ test("store records from an abandoned branch are ignored", () => {
 		],
 		{ header },
 	);
-	const projected = runtime.onContext(
+	const projected = await runtime.onContext(
 		entries.map((entry) => entry.message),
 		view,
 	);
 	assert.equal(texts(projected)[0], "[#1] first question");
-	assert.equal(runtime.flush(view).ok, false);
+	assert.equal((await runtime.flush(view)).ok, false);
 });
 
-test("misaligned requests are returned untouched and reported", () => {
+test("misaligned requests are rejected and reported before provider dispatch", async () => {
 	const { view, runtime, notifications } = setup();
 	const incoming = [
 		{ role: "user", content: [{ type: "text", text: "not from this session" }] },
 		{ role: "assistant", content: [{ type: "text", text: "nor this" }] },
 	];
-	const projected = runtime.onContext(incoming, view);
-	assert.deepEqual(projected, incoming);
+	await assert.rejects(() => runtime.onContext(incoming, view), /does not match session entries/);
 	assert.equal(notifications.length, 1);
 	assert.match(notifications[0].text, /does not match session entries/);
 	assert.equal(notifications[0].level, "warning");
 });
 
-test("context hook degrades to the original request when disabled", () => {
+test("context hook degrades to the original request when disabled", async () => {
 	const { agentDir, view, runtime, entries } = setup();
 	writeConfig(agentDir, {
 		enabled: false,
@@ -346,13 +347,13 @@ test("context hook degrades to the original request when disabled", () => {
 		queueThresholdTokens: 30000,
 	});
 	const incoming = entries.map((entry) => entry.message);
-	assert.deepEqual(runtime.onContext(incoming, view), incoming);
+	assert.deepEqual(await runtime.onContext(incoming, view), incoming);
 });
 
-test("status reports store, turns, blocks, queue and ledger", () => {
+test("status reports store, turns, blocks, queue and ledger", async () => {
 	const { view, runtime } = setup();
-	runtime.reduce([{ kind: "message", ordinal: 2 }], "user", view);
-	const info = runtime.info(view);
+	await runtime.reduce([{ kind: "message", ordinal: 2 }], "user", view);
+	const info = await runtime.info(view);
 	assert.match(info, /session 01a0ae12/);
 	assert.match(info, /turns: current 2 · steps: current 4/);
 	assert.match(info, /queue 1 item\(s\)/);
@@ -360,7 +361,7 @@ test("status reports store, turns, blocks, queue and ledger", () => {
 	assert.match(info, /ledger: 0 run\(s\)/);
 });
 
-test("the model-side tool shares the queue with /ctx-reduce", () => {
+test("the model-side tool shares the queue with /ctx-reduce", async () => {
 	const { view, runtime } = setup();
 	const tool = createReduceTool({ runtime, view: () => view });
 	return tool
@@ -423,18 +424,18 @@ function billedSetup(queueThresholdTokens) {
 	return { ...context, entries };
 }
 
-test("the queue length is billed usage, not a text estimate", () => {
+test("the queue length is billed usage, not a text estimate", async () => {
 	const { view, runtime, entries, storePath } = billedSetup(1500);
-	runtime.reduce([{ kind: "message", ordinal: 3 }], "user", view);
+	await runtime.reduce([{ kind: "message", ordinal: 3 }], "user", view);
 
 	// e3's text is 15 characters: a len/4 estimate would say 4 tokens. The
 	// differential says ~1700 of the 3000 tokens that entered with the next call.
-	const info = runtime.info(view);
+	const info = await runtime.info(view);
 	assert.match(info, /queue 1 item\(s\) ≈[1-9]\d{3}\/1500 tok/);
 	assert.match(info, /measured 2\/estimated 4 entr\(ies\)/);
 
 	// 1714 ≥ 1500, so the next request is a trigger request and applies the queue.
-	const projected = runtime.onContext(
+	const projected = await runtime.onContext(
 		entries.map((entry) => entry.message),
 		view,
 	);
@@ -452,10 +453,10 @@ test("the queue length is billed usage, not a text estimate", () => {
 	assert.ok(applied[0].releasedTokens > 1500);
 });
 
-test("the billed queue length also keeps a trigger from firing", () => {
+test("the billed queue length also keeps a trigger from firing", async () => {
 	const { view, runtime, entries, storePath } = billedSetup(2500);
-	runtime.reduce([{ kind: "message", ordinal: 3 }], "user", view);
-	const projected = runtime.onContext(
+	await runtime.reduce([{ kind: "message", ordinal: 3 }], "user", view);
+	const projected = await runtime.onContext(
 		entries.map((entry) => entry.message),
 		view,
 	);
@@ -490,7 +491,7 @@ function hostMessages(entry) {
 	return [];
 }
 
-test("a /tree branch summary is a boundary: untagged, unreducible, uncounted", () => {
+test("a /tree branch summary is a boundary: untagged, unreducible, uncounted", async () => {
 	const entries = [
 		message("e1", null, "user", "first question"),
 		message("e2", "e1", "assistant", "first answer"),
@@ -508,7 +509,7 @@ test("a /tree branch summary is a boundary: untagged, unreducible, uncounted", (
 	const { view, runtime, storePath } = setup({ entries });
 	view.toMessages = (entry) => hostMessages(entry);
 
-	const projected = runtime.onContext(
+	const projected = await runtime.onContext(
 		entries.flatMap((entry) => hostMessages(entry)),
 		view,
 	);
@@ -526,7 +527,7 @@ test("a /tree branch summary is a boundary: untagged, unreducible, uncounted", (
 	);
 
 	// #3 resolves to the first ordinary message after the boundary.
-	const queued = runtime.reduce([{ kind: "message", ordinal: 3 }], "user", view);
+	const queued = await runtime.reduce([{ kind: "message", ordinal: 3 }], "user", view);
 	assert.deepEqual(queued.accepted, [
 		{ label: "#3", target: { kind: "message", entryId: "e4" } },
 	]);
@@ -534,7 +535,7 @@ test("a /tree branch summary is a boundary: untagged, unreducible, uncounted", (
 	assert.equal(existsSync(storePath), true);
 });
 
-test("a compaction entry is a boundary even though it hides entries", () => {
+test("a compaction entry is a boundary even though it hides entries", async () => {
 	const entries = [
 		{
 			type: "compaction",
@@ -551,7 +552,7 @@ test("a compaction entry is a boundary even though it hides entries", () => {
 	const { view, runtime } = setup({ entries });
 	view.toMessages = (entry) => hostMessages(entry);
 
-	const projected = runtime.onContext(
+	const projected = await runtime.onContext(
 		entries.flatMap((entry) => hostMessages(entry)),
 		view,
 	);
@@ -560,7 +561,7 @@ test("a compaction entry is a boundary even though it hides entries", () => {
 		["a host summary of earlier work", "[#1] kept question", "[#2] kept answer"],
 	);
 
-	const queued = runtime.reduce(
+	const queued = await runtime.reduce(
 		[{ kind: "message", ordinal: 1 }],
 		"model",
 		view,
@@ -571,13 +572,13 @@ test("a compaction entry is a boundary even though it hides entries", () => {
 	assert.deepEqual(queued.rejected, []);
 });
 
-test("an empty store is never created by read-only calls", () => {
+test("an empty store is never created by read-only calls", async () => {
 	const { view, runtime, storePath } = setup();
-	runtime.onContext(
+	await runtime.onContext(
 		conversation().map((entry) => entry.message),
 		view,
 	);
-	runtime.info(view);
+	await runtime.info(view);
 	assert.equal(existsSync(storePath), false);
 });
 
@@ -620,7 +621,7 @@ test("async compression stores a block that flush then commits", async () => {
 	assert.equal(block.verified, true);
 
 	// Uncommitted: still invisible in the request.
-	const before = runtime.onContext(
+	const before = await runtime.onContext(
 		entries.map((entry) => entry.message),
 		view,
 	);
@@ -629,9 +630,9 @@ test("async compression stores a block that flush then commits", async () => {
 		"[#2] first answer",
 	]);
 
-	const flushed = runtime.flush(view);
+	const flushed = await runtime.flush(view);
 	assert.equal(flushed.ok, true);
-	const after = runtime.onContext(
+	const after = await runtime.onContext(
 		entries.map((entry) => entry.message),
 		view,
 	);
@@ -701,8 +702,8 @@ test("compressor receives raw messages after reduce applies to the request", asy
 		protectedTail: { steps: 1, tokens: 1 },
 		compressionMaxWindowTokens: 5,
 	});
-	runtime.reduce([{ kind: "message", ordinal: 2 }], "user", view);
-	const flushed = runtime.flush(view);
+	await runtime.reduce([{ kind: "message", ordinal: 2 }], "user", view);
+	const flushed = await runtime.flush(view);
 	assert.equal(flushed.ok, true);
 
 	let compressionRequest;
@@ -725,7 +726,7 @@ test("compressor receives raw messages after reduce applies to the request", asy
 		),
 		false,
 	);
-	const projected = runtime.onContext(
+	const projected = await runtime.onContext(
 		entries.map((entry) => entry.message),
 		view,
 	);
@@ -1015,7 +1016,7 @@ test("a failed later window keeps previous context after an earlier window commi
 	assert.deepEqual(firstCalls[1].stepRange, { from: 3, to: 4 });
 	assert.deepEqual(firstCalls[1].context.stepRange, { from: 1, to: 2 });
 
-	const flushed = runtime.flush(view);
+	const flushed = await runtime.flush(view);
 	assert.equal(flushed.ok, true);
 	const retryCalls = [];
 	await runtime.startCompression(view, {
@@ -1095,25 +1096,28 @@ test("a host notification failure cannot break the compression path", async () =
 	assert.equal(runs[0].outcome, "failed");
 });
 
-test("a run that finishes after session shutdown still stores, and stays silent", async () => {
+test("a run finishing after shutdown is quarantined and stays silent", async () => {
 	const { agentDir, view, runtime, storePath, notifications } = setup();
 	withSmallWindow(agentDir);
-	let release;
+	let release, entered;
+	const started = new Promise((resolve) => { entered = resolve; });
 	const pending = new Promise((resolve) => {
 		release = () => resolve(summary);
 	});
 	const running = runtime.startCompression(view, {
-		summarize: () => pending,
+		summarize: () => { entered(); return pending; },
 		model: { provider: "x", id: "y" },
 	});
-	// The session is replaced or shut down while the summary is still in flight:
-	// the paid-for block must still land, but there is no live ctx to notify.
+	await started;
+	// Sent usage may enter audit, never active projection after shutdown.
 	runtime.shutdown();
 	release();
 	await running;
 	assert.equal(notifications.length, 0);
 	const blocks = readRecords(storePath).filter((record) => record.type === "block");
-	assert.equal(blocks.length, 1);
+	assert.equal(blocks.length, 0);
+	assert.equal(runtime.testState.audit.length, 1);
+	assert.equal(runtime.testState.audit[0].outcome.run.usage.output, 60);
 });
 
 test("no new compression starts after session shutdown", async () => {
@@ -1152,7 +1156,7 @@ test("a failing summarizer is recorded as a failed run and reported", async () =
 	// A transient notification is not enough: the store has to keep the reason,
 	// or a failed compression is undiagnosable after the run.
 	assert.equal(runs[0].error, "provider exploded");
-	assert.match(runtime.info(view), /last failure: provider exploded/);
+	assert.match(await runtime.info(view), /last failure: provider exploded/);
 });
 
 test("status counts the ledger for every run, successful or not", async () => {
@@ -1177,7 +1181,7 @@ test("status counts the ledger for every run, successful or not", async () => {
 		model: { provider: "x", id: "y" },
 	});
 
-	const info = runtime.info(view);
+	const info = await runtime.info(view);
 	assert.match(info, /2 run\(s\)/);
 	assert.match(info, /input 500/);
 	assert.match(info, /output 60/);
@@ -1191,7 +1195,7 @@ test("status names the model behind each turn range", async () => {
 		summarize: async () => summary,
 		model: { provider: "anthropic", id: "claude-haiku-4-5" },
 	});
-	const info = runtime.info(view);
+	const info = await runtime.info(view);
 	assert.match(info, /models: t1-2 anthropic\/claude-haiku-4-5/);
 });
 
@@ -1209,7 +1213,7 @@ test("store report works for a session id without a live view", async () => {
 	assert.match(report, /models: t1-2 anthropic\/claude-haiku-4-5/);
 });
 
-test("store report says so when a session has no store", () => {
+test("store report says so when a session has no store", async () => {
 	const { runtime } = setup();
 	assert.match(
 		runtime.storeReport("01234567-89ab-cdef-0123-456789abcdef"),
@@ -1217,7 +1221,7 @@ test("store report says so when a session has no store", () => {
 	);
 });
 
-test("host bookkeeping entries do not consume ordinals", () => {
+test("host bookkeeping entries do not consume ordinals", async () => {
 	const entries = [
 		{ type: "model_change", id: "m1", parentId: null, timestamp: "t" },
 		{
@@ -1230,7 +1234,7 @@ test("host bookkeeping entries do not consume ordinals", () => {
 		message("e2", "e1", "assistant", "first answer"),
 	];
 	const { view, runtime } = setup({ entries });
-	const projected = runtime.onContext(
+	const projected = await runtime.onContext(
 		entries
 			.filter((entry) => entry.type === "message")
 			.map((entry) => entry.message),
@@ -1242,7 +1246,7 @@ test("host bookkeeping entries do not consume ordinals", () => {
 	]);
 });
 
-test("an occupancy trigger commits a candidate on the triggering request", () => {
+test("an occupancy trigger commits a candidate on the triggering request", async () => {
 	const { agentDir, view, runtime, entries, storePath } = setup({
 		usage: { tokens: 90000, percent: 90, contextWindow: 100000 },
 	});
@@ -1266,6 +1270,8 @@ test("an occupancy trigger commits a candidate on the triggering request", () =>
 				atHostEntryId: "e4",
 				blockId: 1,
 				originalBlockIds: ["e1", "e2"],
+				sourceFingerprint: "e67051cfcc54d52738a876600885e71eb19911bcd7a27df7f644ec3d09de0188",
+				sourceContentVersions: ["68e512360aa40485d445860b4411e49419f82f78268e491c8b3e6eab8c5d0791", "c531bbc5ba5e5b6a0f4932051d6ff2001206427aab3eab527449c6787281bfd7"],
 				text: "turn one in short",
 				runId: "run-1",
 				verified: true,
@@ -1275,7 +1281,7 @@ test("an occupancy trigger commits a candidate on the triggering request", () =>
 	);
 
 	// No explicit flush: the occupancy rule fires inside the request it triggers.
-	const projected = runtime.onContext(
+	const projected = await runtime.onContext(
 		entries.map((entry) => entry.message),
 		view,
 	);
@@ -1560,7 +1566,7 @@ test("a finished block whose branch moved is recorded as superseded", async () =
 
 	// The rewind must not hide the spend: an anchored record would be folded away
 	// here, a global one is not.
-	assert.match(runtime.info(view), /ledger: 1 run\(s\)/);
+	assert.match(await runtime.info(view), /ledger: 1 run\(s\)/);
 });
 
 test("a finished block whose sources fell into the protected tail is superseded, not announced", async () => {
@@ -1681,7 +1687,7 @@ test("two sessions can compress at the same time", async () => {
 test("status separates what is committed from what a candidate would cover", async () => {
 	const { agentDir, view, runtime } = setup();
 	withSmallWindow(agentDir);
-	const before = runtime.info(view);
+	const before = await runtime.info(view);
 	assert.match(before, /candidates cover through step 0/);
 	assert.match(before, /compression idle/);
 
@@ -1689,7 +1695,7 @@ test("status separates what is committed from what a candidate would cover", asy
 		summarize: async () => summary,
 		model: { provider: "x", id: "y" },
 	});
-	const after = runtime.info(view);
+	const after = await runtime.info(view);
 	assert.match(after, /compressed through step 0/);
 	assert.match(after, /candidates cover through step 2/);
 	assert.match(after, /blocks: committed 0 · candidates 1/);

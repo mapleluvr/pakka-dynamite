@@ -3,10 +3,10 @@
  * dynamite store state, plus everything derived from them (ordinals, protected
  * tail, per-entry tokens, turn indexes).
  *
- * Pure aside from reading the store file, so the runtime and the tests share
- * exactly the same construction path.
+ * Pure calculation over an atomic host frame; no filesystem acquisition.
  */
 
+import type { RuntimeFrame } from "./ports.ts";
 import {
 	type AccountingEntry,
 	accountTokens,
@@ -37,16 +37,17 @@ import { type QueueItemState, surveyQueue } from "./queue.ts";
 import {
 	type BlockRecord,
 	foldRecords,
-	readRecords,
-	type SessionIdentity,
+	decodeRecords,
+	type StoreRecord,
 	type SessionIdentityInput,
 	type StoreState,
-	storePathFor,
 } from "./store.ts";
 
 export type Snapshot = {
-	identity: SessionIdentity;
+	identity: SessionIdentityInput;
 	path: string;
+	frame: RuntimeFrame;
+	records: StoreRecord[];
 	byId: Map<string, EntryLike>;
 	ordinals: Map<string, number>;
 	entryIdByOrdinal: Map<number, string>;
@@ -74,28 +75,16 @@ export type Snapshot = {
 	currentTurn: number;
 };
 
-export type SnapshotInput = {
-	agentDir: string;
-	session: SessionIdentityInput;
-	leafId: string | null;
-	fileEntries: EntryLike[];
-	contextEntries: EntryLike[];
-	toMessages: (entry: EntryLike) => MessageLike[];
-	/** Canonical Pi projection messages; raw messages still determine stable ordinals. */
-	toContextMessages?: (entry: EntryLike) => MessageLike[];
-	protectedTail: ProtectedConfig;
-};
+export type SnapshotInput = { frame: RuntimeFrame; protectedTail: ProtectedConfig };
 
 export function buildSnapshot(input: SnapshotInput): Snapshot {
-	const identity: SessionIdentity = {
-		agentDir: input.agentDir,
-		...input.session,
-	};
-	const byId = new Map(input.fileEntries.map((entry) => [entry.id, entry]));
-	const state = foldRecords(
-		readRecords(storePathFor(identity)),
-		ancestorIds(byId, input.leafId),
-	);
+	const { frame } = input;
+	const identity = frame.session;
+	const byId = new Map(frame.fileEntries.map((entry) => [entry.id, entry]));
+	const records = decodeRecords(frame.artifacts.records);
+	const state = foldRecords(records, ancestorIds(byId, frame.leafId));
+	const raw = new Map(frame.rawMessages.map(({ entryId, messages }) => [entryId, [...messages]]));
+	const effective = new Map(frame.contextEntries.map(({ entry, messages }) => [entry.id, [...messages]]));
 
 	// Raw messages establish stable ordinals. Canonical messages describe the
 	// context-hook view used for steps, accounting and compression visibility.
@@ -103,17 +92,18 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
 	const messagesFor = (entry: EntryLike): MessageLike[] => {
 		const cached = messagesByEntry.get(entry.id);
 		if (cached) return cached;
-		const messages = input.toMessages(entry);
+		const messages = raw.get(entry.id) ?? [];
 		messagesByEntry.set(entry.id, messages);
 		return messages;
 	};
 	const contextMessagesFor = (entry: EntryLike): MessageLike[] =>
-		input.toContextMessages?.(entry) ?? messagesFor(entry);
-	const ordinals = ordinalMap(input.fileEntries, (entry) => {
+		effective.get(entry.id) ?? messagesFor(entry);
+	const ordinals = ordinalMap(frame.fileEntries, (entry) => {
 		const messages = messagesFor(entry);
 		return (
 			messages.length > 0 &&
 			!isBoundaryEntry(entry, messages) &&
+			!(frame.protectedBoundaryIds?.includes(entry.id) ?? false) &&
 			!isExcludedFromContextEntry(messages)
 		);
 	});
@@ -129,10 +119,10 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
 	const accountingEntries: AccountingEntry[] = [];
 	let turn = 0;
 	let step = 0;
-	for (const entry of input.contextEntries) {
+	for (const { entry } of frame.contextEntries) {
 		const messages = contextMessagesFor(entry);
 		if (messages.length === 0) continue;
-		const boundary = isBoundaryEntry(entry, messages);
+		const boundary = isBoundaryEntry(entry, messages) || (frame.protectedBoundaryIds?.includes(entry.id) ?? false);
 		const excludedFromContext = isExcludedFromContextEntry(messages);
 		if (boundary) boundaryIds.add(entry.id);
 		const ordinal = ordinals.get(entry.id);
@@ -142,6 +132,7 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
 			messages,
 			startsStep: !excludedFromContext && isStepStartEntry(entry, messages),
 			boundary,
+			contentVersion: frame.contextEntries.find((item) => item.entry.id === entry.id)?.contentVersion,
 		};
 		alignmentEntries.push(visibleEntry);
 		if (excludedFromContext || (ordinal === undefined && !boundary)) continue;
@@ -171,11 +162,13 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
 
 	return {
 		identity,
-		path: storePathFor(identity),
+		path: frame.artifacts.key,
+		frame,
+		records,
 		byId,
 		ordinals,
 		entryIdByOrdinal,
-		leafId: input.leafId,
+		leafId: frame.leafId,
 		state,
 		visible,
 		alignmentEntries,
@@ -209,6 +202,11 @@ export function projectionBlocks(
 		originalBlockIds: block.originalBlockIds,
 		text: block.text,
 		verified: block.verified,
+		sourceFingerprint: block.sourceFingerprint,
+		sourceContentVersions: block.sourceContentVersions,
+		contextContentVersions: block.contextContentVersions,
+		contextEntryIds: block.contextEntryIds,
+		contextFingerprint: block.contextFingerprint,
 	}));
 }
 

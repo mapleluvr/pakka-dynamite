@@ -1,14 +1,10 @@
 /**
- * Extension configuration.
- *
- * Lives in `<Pi agent directory>/dynamite/config.json` next to the per-session
- * stores. Defaults mirror docs/ctx-runtime-model.md: occupancy threshold 65%
- * (clamped at 80%), protected tail 10 steps || 20000 tokens (the unit is the
- * agentic step), queue threshold 30000 tokens measured from billed usage.
+ * Pure configuration normalization. Acquisition is owned by the caller.
+ * Defaults mirror docs/ctx-runtime-model.md: occupancy threshold 65% (clamped
+ * at 80%), protected tail 10 steps || 20000 tokens (unit: agentic step), and
+ * queue threshold 30000 tokens measured from billed usage.
  */
 
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import {
 	DEFAULT_PROTECTED_TAIL,
 	MIN_PROTECTED_STEPS,
@@ -16,7 +12,6 @@ import {
 	type ProtectedConfig,
 } from "./protected-tail.ts";
 import { QUEUE_THRESHOLD_TOKENS, type OccupancyThreshold } from "./queue.ts";
-import { dynamiteRoot } from "./store.ts";
 
 export type DynamiteConfig = {
 	enabled: boolean;
@@ -48,7 +43,7 @@ export type DynamiteConfig = {
 	compressionFallbackModels: string[];
 	/** Append the active session model after configured fallback models. */
 	compressionFallbackToSessionModel: boolean;
-	/** Thinking level passed to Pi compact(); unset inherits the session level when using its model. */
+	/** Thinking level forwarded to supported host inference options. */
 	compressionThinkingLevel?: CompressionThinkingLevel;
 	/** "provider/model" used for async compression; resolved by the host registry. */
 	compressionModel?: string;
@@ -93,12 +88,6 @@ export const DEFAULT_CONFIG: DynamiteConfig = {
 	compressionFallbackModels: [],
 	compressionFallbackToSessionModel: false,
 };
-
-export const CONFIG_FILE_NAME = "config.json";
-
-export function configPath(agentDir: string): string {
-	return join(dynamiteRoot(agentDir), CONFIG_FILE_NAME);
-}
 
 function asPositiveNumber(value: unknown): number | undefined {
 	return typeof value === "number" && Number.isFinite(value) && value > 0
@@ -305,85 +294,4 @@ export function normalizeConfig(raw: unknown): {
 	}
 
 	return { config, warnings };
-}
-
-/**
- * Cache for the parsed config file. The request path asks for the config
- * several times per provider request, and the file only changes when this
- * extension writes it or the user edits it: mtime + size is enough, plus an
- * explicit invalidation from `writeConfig`.
- */
-const configCache = new Map<
-	string,
-	{ mtimeMs: number; size: number; config: DynamiteConfig; warnings: string[] }
->();
-
-/** Copies the mutable parts so callers can never mutate the cached config. */
-function cloneConfig(config: DynamiteConfig): DynamiteConfig {
-	return {
-		...config,
-		threshold: { ...config.threshold },
-		protectedTail: { ...config.protectedTail },
-		compressionFallbackModels: [...config.compressionFallbackModels],
-	};
-}
-
-export function readConfig(agentDir: string): {
-	config: DynamiteConfig;
-	path: string;
-	warnings: string[];
-} {
-	const path = configPath(agentDir);
-	let stamp: { mtimeMs: number; size: number } | undefined;
-	try {
-		const stat = statSync(path);
-		stamp = { mtimeMs: stat.mtimeMs, size: stat.size };
-	} catch {
-		stamp = undefined;
-	}
-
-	const cached = configCache.get(path);
-	if (
-		cached &&
-		stamp &&
-		cached.mtimeMs === stamp.mtimeMs &&
-		cached.size === stamp.size
-	) {
-		return {
-			config: cloneConfig(cached.config),
-			path,
-			warnings: cached.warnings,
-		};
-	}
-
-	if (!stamp) {
-		configCache.delete(path);
-		return {
-			config: cloneConfig(DEFAULT_CONFIG),
-			path,
-			warnings: [],
-		};
-	}
-
-	try {
-		const parsed = JSON.parse(readFileSync(path, "utf8"));
-		const { config, warnings } = normalizeConfig(parsed);
-		configCache.set(path, { ...stamp, config, warnings });
-		return { config: cloneConfig(config), path, warnings };
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		return {
-			config: cloneConfig(DEFAULT_CONFIG),
-			path,
-			warnings: [`config unreadable (${message}); using defaults`],
-		};
-	}
-}
-
-export function writeConfig(agentDir: string, config: DynamiteConfig): string {
-	const path = configPath(agentDir);
-	mkdirSync(dirname(path), { recursive: true });
-	writeFileSync(path, `${JSON.stringify(config, null, 2)}\n`, "utf8");
-	configCache.delete(path);
-	return path;
 }

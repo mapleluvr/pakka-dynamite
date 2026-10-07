@@ -14,6 +14,7 @@
  * will replace.
  */
 
+import { createHash } from "node:crypto";
 import type { MessageLike } from "./entries.ts";
 import {
 	type BlockRecord,
@@ -24,6 +25,8 @@ import {
 import { type CompressionWindow, windowMessages } from "./window.ts";
 
 export type SummaryRequest = {
+	planId?: string;
+	attemptIndex?: number;
 	/** Raw text to compress. */
 	messages: MessageLike[];
 	/** Assistant steps the window covers; marks the section to checkpoint. */
@@ -64,19 +67,12 @@ export type SummaryContext = {
 
 export type SummaryResult = {
 	text: string;
-	usage: UsageRecord;
+	usage?: UsageRecord;
 	model: { provider: string; id: string };
 };
 
-/** Stable, dependency-free fingerprint for the exact messages sent to a model. */
-export function messageFingerprint(messages: readonly MessageLike[]): string {
-	const serialized = JSON.stringify(messages);
-	let hash = 2166136261;
-	for (let index = 0; index < serialized.length; index += 1) {
-		hash ^= serialized.charCodeAt(index);
-		hash = Math.imul(hash, 16777619);
-	}
-	return (hash >>> 0).toString(16).padStart(8, "0");
+export function contentFingerprint(messages: readonly MessageLike[]): string {
+	return createHash("sha256").update(JSON.stringify(messages)).digest("hex");
 }
 
 export type Summarizer = (request: SummaryRequest) => Promise<SummaryResult>;
@@ -108,6 +104,10 @@ export function verifySummary(text: string): VerificationResult {
 }
 
 export type CompressInput = {
+	targetContentVersions?: readonly string[];
+	contextContentVersions?: readonly string[];
+	planId?: string;
+	attemptIndex?: number;
 	window: CompressionWindow;
 	summarizer: Summarizer;
 	instructions: string;
@@ -153,19 +153,25 @@ export async function compressWindow(
 		id: runId,
 		timestamp,
 		atHostEntryId: input.atHostEntryId,
+		planId: input.planId,
+		attemptIndex: input.attemptIndex,
 		stepRange: input.stepRange,
 		windowEntryIds: input.window.entryIds,
-		windowFingerprint: messageFingerprint(messages),
+		windowFingerprint: contentFingerprint(messages),
+		windowContentVersions: input.targetContentVersions ? [...input.targetContentVersions] : undefined,
+		contextContentVersions: input.contextContentVersions ? [...input.contextContentVersions] : undefined,
 		contextStepRange: input.context?.stepRange,
 		contextEntryIds: input.context?.entryIds,
 		contextFingerprint:
-			contextMessages.length > 0 ? messageFingerprint(contextMessages) : undefined,
+			contextMessages.length > 0 ? contentFingerprint(contextMessages) : undefined,
 		model: input.model,
 	};
 
 	let result: SummaryResult;
 	try {
 		result = await input.summarizer({
+			planId: input.planId,
+			attemptIndex: input.attemptIndex,
 			messages,
 			stepRange: input.stepRange,
 			context: input.context,
@@ -180,14 +186,16 @@ export async function compressWindow(
 		const message = error instanceof Error ? error.message : String(error);
 		// The failure text is stored on the run: the notification is transient, and a
 		// summary that fails every window is otherwise undiagnosable after the fact.
+		const usage = reportedUsage(error);
 		return {
 			status: "failed",
 			error: message,
-			run: { ...base, usage: emptyUsage(), outcome: "failed", error: message },
+			run: { ...base, usage: usage ?? emptyUsage(), usageStatus: usage ? "reported" : "unknown", outcome: "failed", error: message },
 		};
 	}
 
 	const usage = result.usage ?? emptyUsage();
+	const usageStatus = result.usage ? "reported" as const : "unknown" as const;
 	const model =
 		result.model?.provider && result.model?.id ? result.model : input.model;
 
@@ -200,6 +208,7 @@ export async function compressWindow(
 				...base,
 				model,
 				usage,
+				usageStatus,
 				outcome: "rejected",
 				reason: verification.reason,
 			},
@@ -208,7 +217,7 @@ export async function compressWindow(
 
 	return {
 		status: "ok",
-		run: { ...base, model, usage, outcome: "accepted", blockId: input.blockId },
+		run: { ...base, model, usage, usageStatus, outcome: "accepted", blockId: input.blockId },
 		block: {
 			type: "block",
 			id: newRecordId(),
@@ -219,6 +228,20 @@ export async function compressWindow(
 			text: result.text,
 			runId,
 			verified: true,
+			sourceFingerprint: contentFingerprint(messages),
+			sourceContentVersions: input.targetContentVersions ? [...input.targetContentVersions] : undefined,
+			contextContentVersions: input.contextContentVersions ? [...input.contextContentVersions] : undefined,
+			contextEntryIds: input.context?.entryIds,
+			contextFingerprint: contextMessages.length ? contentFingerprint(contextMessages) : undefined,
 		},
 	};
+}
+
+function reportedUsage(error: unknown): UsageRecord | undefined {
+	if (!error || typeof error !== "object" || !("usage" in error)) return undefined;
+	const value = error.usage;
+	if (!value || typeof value !== "object") return undefined;
+	const raw = value as Record<string, unknown>;
+	if (![raw.input, raw.output, raw.cacheRead, raw.cacheWrite].every((n) => typeof n === "number" && Number.isFinite(n) && n >= 0)) return undefined;
+	return { input: raw.input as number, output: raw.output as number, cacheRead: raw.cacheRead as number, cacheWrite: raw.cacheWrite as number };
 }

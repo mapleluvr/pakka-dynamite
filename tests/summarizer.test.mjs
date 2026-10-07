@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { makeSummarizer } from "../src/summarizer.ts";
+import { makeSummarizer } from "./helpers/pi-summarizer.ts";
 
 const message = { role: "user", content: [{ type: "text", text: "abcdefgh" }] };
 const request = {

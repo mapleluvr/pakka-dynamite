@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { writeConfig } from "../src/config.ts";
-import { createPiHostView } from "../src/pi-adapter.ts";
-import { DynamiteRuntime } from "../src/runtime.ts";
-import { buildSnapshot } from "../src/snapshot.ts";
+import { writeConfig } from "./helpers/fs-config.ts";
+import { createPiHostView } from "./helpers/pi-view.ts";
+import { DynamiteRuntime } from "./helpers/runtime.mjs";
+import { buildSnapshot } from "./helpers/runtime.mjs";
 
 const entry = (id, role, text, parentId = null) => ({
 	type: "message",
@@ -62,7 +62,7 @@ function context() {
 	};
 }
 
-test("a stale host ctx cannot throw out of a background notification", () => {
+test("a stale host ctx cannot throw out of a background notification", async () => {
 	const { value } = context();
 	// Pi invalidates a captured ctx at session shutdown/replacement, and the error
 	// arrives while a background compression is finishing — long after the hook that
@@ -77,7 +77,7 @@ test("a stale host ctx cannot throw out of a background notification", () => {
 	assert.doesNotThrow(() => view.notify("compaction ready", "info"));
 });
 
-test("Pi view keeps raw ordinals while aligning to the edited session projection", () => {
+test("Pi view keeps raw ordinals while aligning to the edited session projection", async () => {
 	const { value } = context();
 	const view = createPiHostView(value, (source) =>
 		source.type === "message" ? [source.message] : [],
@@ -105,7 +105,7 @@ test("Pi view keeps raw ordinals while aligning to the edited session projection
 	assert.equal(view.session().parentSession, "parent-1");
 });
 
-test("Pi context projection excludes system messages restored by the host", () => {
+test("Pi context projection excludes system messages restored by the host", async () => {
 	const { value, notifications } = context();
 	const systemEntry = {
 		type: "message",
@@ -143,7 +143,7 @@ test("Pi context projection excludes system messages restored by the host", () =
 	});
 	const runtime = new DynamiteRuntime({ agentDir, version: "0.1.0" });
 
-	const projected = runtime.onContext([editedMessage, latestMessage], view);
+	const projected = await runtime.onContext([editedMessage, latestMessage], view);
 
 	assert.deepEqual(
 		projected.map((message) => message.content?.[0]?.text),
@@ -152,7 +152,7 @@ test("Pi context projection excludes system messages restored by the host", () =
 	assert.deepEqual(notifications, []);
 });
 
-test("Pi context leaves bash executions excluded from provider context untagged", () => {
+test("Pi context leaves bash executions excluded from provider context untagged", async () => {
 	const { value } = context();
 	const bashMessage = {
 		role: "bashExecution",
@@ -194,7 +194,7 @@ test("Pi context leaves bash executions excluded from provider context untagged"
 	});
 	const runtime = new DynamiteRuntime({ agentDir, version: "0.1.0" });
 
-	const projected = runtime.onContext(
+	const projected = await runtime.onContext(
 		[bashMessage, userEntry.message, assistantEntry.message],
 		view,
 	);
@@ -239,7 +239,7 @@ test("Pi context leaves bash executions excluded from provider context untagged"
 	assert.equal(snapshot.protectedIds.has("bash-1"), false);
 });
 
-test("Pi view preserves hidden session entries and degrades when usage is unknown", () => {
+test("Pi view preserves hidden session entries and degrades when usage is unknown", async () => {
 	const { value } = context();
 	value.getContextUsage = () => ({ tokens: null, percent: null, contextWindow: null });
 	const view = createPiHostView(value, (source) =>

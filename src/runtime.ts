@@ -1,28 +1,27 @@
 /**
- * pi-dynamite runtime engine.
+ * Headless Dynamite runtime engine.
  *
- * Owns the host-neutral runtime: it reads a Pi session through a per-call
- * `HostView`, keeps its own sidecar record store, decides triggers, and produces
- * the projected request. The extension entry (`index.ts`) adapts Pi's APIs to
- * `HostView`, so this module remains testable without a running agent.
+ * Reads atomic data through HostView and appends records through injected ports.
+ * Authorization, physical storage, model routing and credentials belong to the
+ * host. No mutable Pi/session/registry object enters this production runtime.
  *
  * Semantics follow docs/ctx-runtime-model.md: queued work changes requests only
  * when a trigger applies it; `/ctx-flush` can force that trigger.
  */
 
-import { type DynamiteConfig, readConfig } from "./config.ts";
+import { type DynamiteConfig, normalizeConfig } from "./config.ts";
 import {
 	compressWindow,
-	messageFingerprint,
+	contentFingerprint,
 	type CompressionOutcome,
-	type Summarizer,
 	type SummaryContext,
 } from "./compressor.ts";
-import { type EntryLike, type MessageLike, sameMessage } from "./entries.ts";
+import { type MessageLike, sameMessage } from "./entries.ts";
 import {
 	blockReadiness,
 	coveredEntryIds,
 	project,
+	selectAppliedBlocks,
 	type ProjectionOutcome,
 } from "./projection.ts";
 import {
@@ -41,22 +40,18 @@ import {
 	surveyFor,
 } from "./snapshot.ts";
 import {
-	appendRecords,
 	type BlockRecord,
-	dynamiteSessionsRoot,
-	findStoreFiles,
-	foldRecords,
-	makeHeader,
 	modelTimeline,
 	newRecordId,
-	readRecords,
 	type ReduceRecord,
 	type RunRecord,
-	type SessionIdentityInput,
 	type StoreRecord,
 	type TriggerCause,
 	totalUsage,
 } from "./store.ts";
+import { makeSummarizer } from "./summarizer.ts";
+import type { HostBase, HostView, RuntimeFrame, RuntimeLifecycle, CompressionJob, CompressionScope, ProjectionResult } from "./ports.ts";
+export type { HostBase, HostView } from "./ports.ts";
 import type { TagTarget } from "./tags.ts";
 import {
 	contextStepsBefore,
@@ -68,33 +63,6 @@ import {
 
 export type NotifyLevel = "info" | "warning" | "error";
 
-/** Static host facts, fixed when the extension is loaded. */
-export type HostBase = {
-	/** Host agent dir (the base of `dynamite/`). */
-	agentDir: string;
-	/** Extension version, recorded in the store header. */
-	version: string;
-	/** Injectable clock (tests). */
-	now?: () => string;
-};
-
-/** Host facts that only exist while a hook or command is running. */
-export type HostView = {
-	session: () => SessionIdentityInput;
-	/** Current host leaf entry id (store anchoring). */
-	leafId: () => string | null;
-	/** All file entries in file order (stable ordinals). */
-	fileEntries: () => EntryLike[];
-	/** Entries the host would materialize for the current leaf. */
-	contextEntries: () => EntryLike[];
-	/** Host entry → request messages. */
-	toMessages: (entry: EntryLike) => MessageLike[];
-	/** Canonical Pi projection messages; raw messages still determine ordinals. */
-	toContextMessages?: (entry: EntryLike) => MessageLike[];
-	usage: () => ContextUsageLike | undefined;
-	notify: (message: string, level?: NotifyLevel) => void;
-};
-
 export type QueueResult = {
 	/** Queued targets with the label the user/model used. */
 	accepted: { label: string; target: QueueTarget }[];
@@ -102,7 +70,6 @@ export type QueueResult = {
 };
 
 export type CompressionModelAttempt = {
-	summarize: Summarizer;
 	model: { provider: string; id: string };
 };
 
@@ -112,6 +79,7 @@ export type CompressionTrigger = CompressionModelAttempt & {
 	fallbacks?: CompressionModelAttempt[];
 	/** Calls per model for each fixed window, including its first call. */
 	attemptsPerModel?: number;
+	signal?: AbortSignal;
 };
 
 type FixedWindowPlan = {
@@ -119,6 +87,8 @@ type FixedWindowPlan = {
 	stepRange: { from: number; to: number };
 	context?: SummaryContext;
 	windowFingerprint?: string;
+	targetContentVersions?: string[];
+	contextContentVersions?: string[];
 	contextFingerprint?: string;
 };
 
@@ -153,6 +123,7 @@ export type DynamiteStatus = {
 		stepRange?: string;
 		input: number;
 		output: number;
+		usageStatus?: RunRecord["usageStatus"];
 	};
 	/** Reason the most recent failed run gave, when the ledger holds one. */
 	lastFailure?: string;
@@ -177,62 +148,63 @@ const WINDOW_RETRY_COOLDOWN_MS = 10 * 60_000;
 const COMPRESSION_TIMEOUT_MS = 5 * 60_000;
 
 export class DynamiteRuntime {
-	private readonly notifications = new Map<string, number>();
-	private readonly base: HostBase;
+	readonly #notifications = new Map<string, number>();
+	readonly #base: HostBase;
+	readonly #stop = new AbortController();
+	readonly #storageFaults = new Map<string, string>();
+	readonly #blockJobs = new Map<string, { job: CompressionJob; scope: CompressionScope; lifecycle: RuntimeLifecycle }>();
 	/** Set by the host's session-shutdown hook; see `shutdown()`. */
-	private shutDown = false;
+	#shutDown = false;
 	/** Store paths with a compression run in flight (one run per session). */
-	private readonly inFlight = new Set<string>();
+	readonly #inFlight = new Set<string>();
 	/** Failed windows retain their original ranges and messages across hook retries. */
-	private readonly pendingCompressionPlans = new Map<
+	readonly #pendingCompressionPlans = new Map<
 		string,
 		FixedWindowPlan[]
 	>();
 	/** Retry gate per store path (see `windowGate`). */
-	private readonly attempts = new Map<
+	readonly #attempts = new Map<
 		string,
 		{ signature: string; count: number; retryAfterMs: number }
 	>();
 
 	constructor(base: HostBase) {
-		this.base = base;
+		this.#base = base;
 	}
 
 	/**
-	 * Stops starting new background work and stops notifying. Pi invalidates its
-	 * extension ctx at session shutdown/replacement, so a run that finishes after
-	 * that point must stay on the store and stay silent instead of reaching for a
-	 * ctx the host no longer accepts.
+	 * Stops future attempts and aborts every engine-owned signal. Late outcomes
+	 * may enter the host audit port, never active blocks or stale notifications.
 	 */
 	shutdown(): void {
-		this.shutDown = true;
+		this.#shutDown = true;
+		this.#stop.abort(new Error("Dynamite shutdown"));
 	}
 
 	// ------------------------------------------------------------------ context
 
 	/** Context hook: returns the messages the provider should receive. */
-	onContext(
+	async onContext(
 		messages: MessageLike[],
 		view: HostView,
 		startCompression?: CompressionStarter,
-	): MessageLike[] {
+	): Promise<MessageLike[]> {
 		const config = this.config(view);
 		if (!config.enabled) return messages;
 
-		const snapshot = this.snapshot(view, config);
-		const first = this.projectOnce(snapshot, messages);
+		const snapshot = await this.#snapshot(view, config);
+		const first = this.#projectOnce(snapshot, messages);
 		if (!first.aligned) {
-			this.notifyThrottled(
+			this.#notifyThrottled(
 				view,
 				"request does not match session entries; projection skipped for this call",
 				"warning",
 			);
-			return messages;
+			throw new Error("request does not match session entries; projection rejected");
 		}
-
 		const survey = surveyFor(snapshot, committedBlocks(snapshot));
 		const decision = evaluateTrigger({
-			usage: view.usage(),
+			usage: snapshot.frame.usage,
 			occupancy: config.threshold,
 			queuedTokens: survey.queuedTokens,
 			queueThresholdTokens: config.queueThresholdTokens,
@@ -241,15 +213,17 @@ export class DynamiteRuntime {
 		let projected = first.messages;
 		let current = snapshot;
 		if (decision.trigger) {
-			const committed = this.commitTrigger(view, snapshot, decision.cause, survey);
+			const committed = await this.#commitTrigger(view, snapshot, decision.cause, survey);
 			if (committed.changed) {
 				// Re-project so the triggering request already carries the substitution.
-				current = this.snapshot(view, config);
-				const second = this.projectOnce(current, messages);
-				if (second.aligned) projected = second.messages;
+				current = await this.#afterTrigger(view, config, snapshot, committed.artifactVersion!);
+				const second = this.#projectOnce(current, messages);
+				if (!second.aligned) throw new Error("request no longer matches after trigger");
+				projected = second.messages;
 			}
 		}
 
+		await this.#makeProjection(current);
 		if (startCompression) {
 			const trigger = startCompression(config, current);
 			if (trigger) void this.startCompression(view, trigger, current);
@@ -257,15 +231,80 @@ export class DynamiteRuntime {
 		return projected;
 	}
 
+	/** Generic host-facing intents. Permission/protocol gates remain host-owned. */
+	async projection(view: HostView): Promise<ProjectionResult> {
+		const config = this.config(view);
+		let snapshot = await this.#snapshot(view, config);
+		if (!config.enabled) return { status: "disabled", basis: snapshot.frame.basis, artifactVersion: snapshot.frame.artifacts.version, entryPatches: [], summaryRanges: [] };
+		const survey = surveyFor(snapshot, committedBlocks(snapshot));
+		const decision = evaluateTrigger({ usage: snapshot.frame.usage, occupancy: config.threshold, queuedTokens: survey.queuedTokens, queueThresholdTokens: config.queueThresholdTokens });
+		if (decision.trigger) {
+			const committed = await this.#commitTrigger(view, snapshot, decision.cause, survey);
+			if (committed.changed) snapshot = await this.#afterTrigger(view, config, snapshot, committed.artifactVersion!);
+		}
+		return this.#makeProjection(snapshot);
+	}
+
+	async #makeProjection(snapshot: Snapshot): Promise<ProjectionResult> {
+		const state = projectionState(snapshot);
+		const { applied } = selectAppliedBlocks(state.committedBlocks, snapshot.visible, snapshot.visibleIds, snapshot.protectedIds, snapshot.boundaryIds);
+		const summaryRanges = await this.#summaryRanges(snapshot, applied);
+		const covered = coveredEntryIds(applied);
+		const entryPatches: ProjectionResult["entryPatches"] = [];
+		for (const entry of snapshot.visible) {
+			if (entry.boundary || covered.has(entry.entryId) || entry.ordinal === undefined) continue;
+			const projected = project({ messages: entry.messages, visible: [entry], state: { ...state, committedBlocks: [] }, protectedIds: snapshot.protectedIds, boundaryIds: snapshot.boundaryIds });
+			entryPatches.push({ entryId: entry.entryId, messages: projected.messages });
+		}
+		this.#stop.signal.throwIfAborted();
+		return { status: "ready", basis: snapshot.frame.basis, artifactVersion: snapshot.frame.artifacts.version, entryPatches, summaryRanges };
+	}
+
+	async #summaryRanges(snapshot: Snapshot, blocks: readonly { blockId: number }[]): Promise<ProjectionResult["summaryRanges"]> {
+		const state = projectionState(snapshot);
+		const summaryRanges: ProjectionResult["summaryRanges"] = [];
+		for (const block of blocks) {
+			const record = snapshot.state.blocks.get(block.blockId)!;
+			if (!record.sourceFingerprint || record.sourceContentVersions?.length !== record.originalBlockIds.length ||
+				((record.contextEntryIds?.length ?? 0) > 0 && (!record.contextFingerprint || record.contextContentVersions?.length !== record.contextEntryIds!.length))) {
+				const error = "unknown storage: block lacks complete source/previous-context content proof";
+				this.#storageFaults.set(snapshot.path, error);
+				throw new Error(error);
+			}
+			const key = `${snapshot.path}:${block.blockId}`;
+			let authority = this.#blockJobs.get(key);
+			if (!authority) {
+				const run = snapshot.state.runs.find((item) => item.id === record.runId);
+				const targetMessages = snapshot.visible.filter((entry) => record.originalBlockIds.includes(entry.entryId)).flatMap((entry) => entry.messages);
+				const contextMessages = (record.contextEntryIds ?? []).flatMap((id) => snapshot.visible.find((entry) => entry.entryId === id)?.messages ?? []);
+				const scope: CompressionScope = { planId: run?.planId ?? record.runId, basis: snapshot.frame.basis, sessionId: snapshot.identity.sessionId,
+					targetEntryIds: [...record.originalBlockIds], contextEntryIds: [...(record.contextEntryIds ?? [])], targetFingerprint: record.sourceFingerprint, contextFingerprint: record.contextFingerprint,
+					targetContentVersions: [...(record.sourceContentVersions ?? [])], contextContentVersions: [...(record.contextContentVersions ?? [])],
+					targetMessages, contextMessages, stepRange: run?.stepRange ?? { from: snapshot.stepByEntry.get(record.originalBlockIds[0]) ?? 0, to: snapshot.stepByEntry.get(record.originalBlockIds.at(-1)!) ?? 0 },
+					contextStepRange: run?.contextStepRange, anchorEntryId: snapshot.visible[snapshot.visible.findIndex((entry) => entry.entryId === record.originalBlockIds.at(-1)) + 1]?.entryId ?? "",
+					models: [], maxAttempts: 1 };
+				authority = { job: await this.#base.ports.createJob(scope), scope, lifecycle: { ...snapshot.frame.lifecycle } };
+				this.#blockJobs.set(key, authority);
+			}
+			if (authority.lifecycle.generation !== snapshot.frame.lifecycle.generation || authority.lifecycle.navigation !== snapshot.frame.lifecycle.navigation || authority.lifecycle.owner !== snapshot.frame.lifecycle.owner)
+				throw new Error("completed block lifecycle changed; old authority cannot be refreshed");
+			await authority.job.check();
+			authority.job.signal.throwIfAborted();
+			this.#stop.signal.throwIfAborted();
+			summaryRanges.push({ sourceEntryIds: [...record.originalBlockIds], text: state.reducedBlocks.has(record.blockId) ? undefined : `[Compaction:${record.blockId}]\n${record.text}`, job: authority.job, scope: authority.scope });
+		}
+		return summaryRanges;
+	}
+
 	// ------------------------------------------------------------------- reduce
 
 	/** Queues reduce targets coming from `/ctx-reduce` or the model-side tool. */
-	reduce(
+	async reduce(
 		targets: readonly TagTarget[],
 		source: "user" | "model",
 		view: HostView,
-	): QueueResult {
-		const snapshot = this.snapshot(view, this.config(view));
+	): Promise<QueueResult> {
+		const snapshot = await this.#snapshot(view, this.config(view));
 		const covered = coveredEntryIds(projectionBlocks(committedBlocks(snapshot)));
 		const accepted: QueueResult["accepted"] = [];
 		const rejected: QueueResult["rejected"] = [];
@@ -303,13 +342,13 @@ export class DynamiteRuntime {
 			const record: ReduceRecord = {
 				type: "reduce",
 				id: newRecordId(),
-				timestamp: this.now(),
+				timestamp: this.#now(),
 				atHostEntryId: snapshot.leafId,
 				op: "queue",
 				targets: accepted.map((entry) => entry.target),
 				source,
 			};
-			this.write(snapshot, [record]);
+			await this.#write(snapshot, [record]);
 		}
 
 		return { accepted, rejected };
@@ -327,15 +366,16 @@ export class DynamiteRuntime {
 		trigger: CompressionTrigger,
 		snapshot?: Snapshot,
 	): Promise<void> {
-		if (this.shutDown) return;
+		if (this.#shutDown) return;
 		let storePath: string | undefined;
+		let ownsSlot = false;
 		try {
 			const config = this.config(view);
 			if (!config.enabled || !config.autoCompress) return;
 
-			const current = snapshot ?? this.snapshot(view, config);
+			const current = snapshot ?? await this.#snapshot(view, config);
 			storePath = current.path;
-			if (this.inFlight.has(current.path)) return;
+			if (this.#inFlight.has(current.path)) return;
 
 			const stepOf = (entryId: string): number =>
 				current.stepByEntry.get(entryId) ?? current.currentStep;
@@ -345,16 +385,16 @@ export class DynamiteRuntime {
 				messages: entry.messages,
 				startsStep: entry.startsStep,
 			}));
-			let plans = this.pendingCompressionPlans.get(current.path);
-			if (plans && !this.isCompressionPlanUsable(plans, current)) {
-				this.pendingCompressionPlans.delete(current.path);
-				this.attempts.delete(current.path);
+			let plans = this.#pendingCompressionPlans.get(current.path);
+			if (plans && !this.#isCompressionPlanUsable(plans, current)) {
+				this.#pendingCompressionPlans.delete(current.path);
+				this.#attempts.delete(current.path);
 				plans = undefined;
 			}
 			if (!plans) {
-				const restored = this.restoreCompressionPlans(current, windowEntries, config);
+				const restored = this.#restoreCompressionPlans(current, windowEntries, config);
 				plans =
-					restored && this.isCompressionPlanUsable(restored, current)
+					restored && this.#isCompressionPlanUsable(restored, current)
 						? restored
 						: undefined;
 			}
@@ -372,7 +412,7 @@ export class DynamiteRuntime {
 				});
 				plans = windows.map((window) => {
 					const steps = window.entryIds.map(stepOf);
-					const context = this.previousContext(
+					const context = this.#previousContext(
 						windowEntries,
 						window,
 						config,
@@ -382,9 +422,11 @@ export class DynamiteRuntime {
 						window,
 						stepRange: { from: steps[0], to: steps[steps.length - 1] },
 						context,
-						windowFingerprint: messageFingerprint(windowMessages(window)),
+						targetContentVersions: this.#contentVersions(current, window.entryIds),
+						contextContentVersions: this.#contentVersions(current, context?.entryIds ?? []),
+						windowFingerprint: contentFingerprint(windowMessages(window)),
 						contextFingerprint: context
-							? messageFingerprint(context.messages)
+							? contentFingerprint(context.messages)
 							: undefined,
 					};
 				});
@@ -394,9 +436,9 @@ export class DynamiteRuntime {
 			const signature = plans
 				.map((plan) => plan.window.entryIds.join(","))
 				.join(";");
-			const gate = this.windowGate(current.path, signature);
+			const gate = this.#windowGate(current.path, signature);
 			if (!gate.run) {
-				this.notifyThrottled(
+				this.#notifyThrottled(
 					view,
 					`compression paused for this session: ${gate.count} failed batch attempt(s), next try in ${formatDuration(gate.waitMs)}`,
 					"warning",
@@ -404,7 +446,8 @@ export class DynamiteRuntime {
 				return;
 			}
 
-			this.inFlight.add(current.path);
+			this.#inFlight.add(current.path);
+			ownsSlot = true;
 			const models = [trigger, ...(trigger.fallbacks ?? [])];
 			const attemptsPerModel = Math.max(
 				1,
@@ -413,85 +456,150 @@ export class DynamiteRuntime {
 			const failedPlans: FixedWindowPlan[] = [];
 
 			for (const plan of plans) {
+				this.#checkBatch(trigger, config);
+				const live = await this.#snapshot(view, config);
+				this.#checkLifecycle(current, live);
+				this.#checkBatch(trigger, config);
+				if (!this.#isCompressionPlanUsable([plan], live)) return;
 				const { window, stepRange, context } = plan;
+				const scope = this.#compressionScope(plan, live, models, attemptsPerModel);
+				const job = await this.#base.ports.createJob(scope);
+				this.#checkBatch(trigger, config);
 				let accepted = false;
-				let superseded = false;
 				let finalOutcome: CompressionOutcome | undefined;
+				let attemptIndex = 0;
 
 				for (const candidate of models) {
 					for (let attempt = 0; attempt < attemptsPerModel; attempt += 1) {
+						await job.check();
+						this.#checkBatch(trigger, config);
+						const before = await this.#snapshot(view, config);
+						this.#checkLifecycle(current, before);
+						await job.check();
+						this.#checkBatch(trigger, config);
+						if (!this.#isCompressionPlanUsable([plan], before)) return;
+						const signal = AbortSignal.any([this.#stop.signal, job.signal, AbortSignal.timeout(COMPRESSION_TIMEOUT_MS), ...(trigger.signal ? [trigger.signal] : [])]);
+						signal.throwIfAborted();
 						const outcome = await compressWindow({
+							planId: scope.planId,
+							attemptIndex: ++attemptIndex,
+							targetContentVersions: scope.targetContentVersions,
+							contextContentVersions: scope.contextContentVersions,
 							window,
-							summarizer: candidate.summarize,
+							summarizer: makeSummarizer({ model: candidate.model, thinkingLevel: config.compressionThinkingLevel, infer: (request) => job.infer(request) }),
 							instructions: config.compressionInstructions,
-							blockId: this.nextBlockId(current),
+							blockId: this.#nextBlockId(before),
 							stepRange,
 							maxTokens: config.compressionMaxOutputTokens || undefined,
 							context,
-							atHostEntryId: current.leafId,
+							atHostEntryId: before.leafId,
 							model: candidate.model,
-							now: () => this.now(),
-							signal: AbortSignal.timeout(COMPRESSION_TIMEOUT_MS),
+							now: () => this.#now(),
+							signal,
 						});
 						finalOutcome = outcome;
-						const usable =
-							outcome.status !== "ok" ||
-							this.sourcesStillUsable(view, outcome.block);
-						const stored = this.finishCompression(view, current, window, outcome, {
-							keepInFlight: true,
-							notifyFailure: false,
-						});
-						if (outcome.status === "ok") {
-							accepted = stored && usable;
-							superseded = stored && !usable;
-							break;
+						try {
+							signal.throwIfAborted();
+							await job.check();
+							this.#checkBatch(trigger, config);
+							const completion = await this.#snapshot(view, config, current.path);
+							this.#checkLifecycle(current, completion);
+							await job.check();
+							this.#checkBatch(trigger, config);
+							signal.throwIfAborted();
+							const usable = this.#isCompressionPlanUsable([plan], completion);
+							const records: StoreRecord[] = usable
+								? (outcome.status === "ok" ? [outcome.run, outcome.block] : [outcome.run])
+								: [{ ...outcome.run, atHostEntryId: null, outcome: "superseded" }];
+							await this.#write(completion, records, job);
+							if (!usable) return;
+							if (outcome.status === "ok") {
+								this.#blockJobs.set(`${completion.path}:${outcome.block.blockId}`, { job, scope, lifecycle: { ...completion.frame.lifecycle } });
+								accepted = true;
+								this.#notifyThrottled(view, `Compaction:${outcome.block.blockId} ready (${window.entryIds.length} entries, steps ${stepRange.from}-${stepRange.to}); commits at the next trigger`, "info");
+								break;
+							}
+						} catch (error) {
+							await this.#audit(outcome, scope, describeError(error));
+							throw error;
 						}
 					}
-					if (accepted || superseded) break;
+					if (accepted) break;
 				}
 
-				if (!accepted && !superseded) {
+				if (!accepted) {
 					failedPlans.push(plan);
-					const span = `steps ${stepRange.from}-${stepRange.to}`;
-					let detail = "no compression model is available";
-					if (finalOutcome?.status === "rejected")
-						detail = finalOutcome.reason;
-					else if (finalOutcome?.status === "failed")
-						detail = finalOutcome.error;
-					this.notifyThrottled(
-						view,
-						`compression failed (${span}) after retry/fallback chain: ${detail}`,
-						"error",
-					);
+					const detail = finalOutcome?.status === "rejected" ? finalOutcome.reason : finalOutcome?.status === "failed" ? finalOutcome.error : "no compression model is available";
+					this.#notifyThrottled(view, `compression failed (steps ${stepRange.from}-${stepRange.to}) after retry/fallback chain: ${detail}`, "error");
 				}
 			}
 
 			if (failedPlans.length > 0) {
-				this.pendingCompressionPlans.set(current.path, failedPlans);
+				this.#pendingCompressionPlans.set(current.path, failedPlans);
 			} else {
-				this.pendingCompressionPlans.delete(current.path);
-				this.attempts.delete(current.path);
+				this.#pendingCompressionPlans.delete(current.path);
+				this.#attempts.delete(current.path);
 			}
-			this.inFlight.delete(current.path);
 		} catch (error) {
-			if (storePath) this.inFlight.delete(storePath);
-			this.notifyThrottled(
+			this.#notifyThrottled(
 				view,
 				`compression crashed: ${describeError(error)}`,
 				"error",
 			);
+		} finally {
+			if (ownsSlot && storePath) this.#inFlight.delete(storePath);
 		}
 	}
 
+	#contentVersions(snapshot: Snapshot, ids: readonly string[]): string[] {
+		return ids.map((id) => {
+			const version = snapshot.visible.find((entry) => entry.entryId === id)?.contentVersion;
+			if (!version) throw new Error("host frame lacks content version for " + id);
+			return version;
+		});
+	}
+
+	#checkLifecycle(initial: Snapshot, current: Snapshot): void {
+		const left = initial.frame.lifecycle, right = current.frame.lifecycle;
+		if (initial.path !== current.path || initial.identity.sessionId !== current.identity.sessionId ||
+			left.generation !== right.generation || left.navigation !== right.navigation || left.owner !== right.owner)
+			throw new Error("compression lifecycle changed");
+	}
+
+	#checkBatch(trigger: CompressionTrigger, config: DynamiteConfig): void {
+		this.#stop.signal.throwIfAborted();
+		trigger.signal?.throwIfAborted();
+		if (JSON.stringify(this.config()) !== JSON.stringify(config)) throw new Error("compression configuration changed");
+	}
+
+	#compressionScope(plan: FixedWindowPlan, snapshot: Snapshot, models: readonly CompressionModelAttempt[], attemptsPerModel: number): CompressionScope {
+		return {
+			planId: newRecordId(), basis: snapshot.frame.basis, sessionId: snapshot.identity.sessionId,
+			targetEntryIds: [...plan.window.entryIds], contextEntryIds: [...(plan.context?.entryIds ?? [])],
+			targetFingerprint: contentFingerprint(windowMessages(plan.window)),
+			targetContentVersions: [...(plan.targetContentVersions ?? this.#contentVersions(snapshot, plan.window.entryIds))],
+			contextContentVersions: [...(plan.contextContentVersions ?? this.#contentVersions(snapshot, plan.context?.entryIds ?? []))],
+			contextFingerprint: plan.context ? contentFingerprint(plan.context.messages) : undefined,
+			anchorEntryId: plan.window.anchorEntryId, stepRange: { ...plan.stepRange }, contextStepRange: plan.context?.stepRange,
+			targetMessages: structuredClone(windowMessages(plan.window)), contextMessages: structuredClone(plan.context?.messages ?? []),
+			models: models.map(({ model }) => ({ ...model })), maxAttempts: models.length * attemptsPerModel,
+		};
+	}
+
+	async #audit(outcome: CompressionOutcome, scope: CompressionScope, reason: string): Promise<void> {
+		try { await this.#base.ports.audit?.(outcome, scope, reason); } catch { /* Host audit failure never grants active authority. */ }
+	}
+
 	/** Whether a cached plan still describes the current canonical projection. */
-	private isCompressionPlanUsable(
+	#isCompressionPlanUsable(
 		plans: readonly FixedWindowPlan[],
 		snapshot: Snapshot,
 	): boolean {
 		const visibleById = new Map(
 			snapshot.visible.map((entry, index) => [entry.entryId, { entry, index }]),
 		);
-		return plans.every(({ window, context, windowFingerprint, contextFingerprint }) => {
+		return plans.every(({ window, context, windowFingerprint, contextFingerprint, targetContentVersions, contextContentVersions }) => {
+			if (!blockReadiness({ blockId: 0, originalBlockIds: window.entryIds, text: "", verified: true, sourceContentVersions: targetContentVersions, contextContentVersions, contextEntryIds: context?.entryIds }, snapshot.visibleIds, snapshot.protectedIds, snapshot.boundaryIds, snapshot.visible).ready) return false;
 			const resolved = window.entries.map((entry) => visibleById.get(entry.entryId));
 			if (resolved.some((item) => item === undefined)) return false;
 			const located = resolved as { entry: (typeof window.entries)[number]; index: number }[];
@@ -505,7 +613,7 @@ export class DynamiteRuntime {
 			const currentWindowMessages = located.flatMap(({ entry }) => entry.messages);
 			if (
 				windowFingerprint &&
-				messageFingerprint(currentWindowMessages) !== windowFingerprint
+				contentFingerprint(currentWindowMessages) !== windowFingerprint
 			)
 				return false;
 			const windowMatches = located.every(({ entry: current }, index) => {
@@ -540,7 +648,7 @@ export class DynamiteRuntime {
 			);
 			if (
 				contextFingerprint &&
-				messageFingerprint(currentContextMessages) !== contextFingerprint
+				contentFingerprint(currentContextMessages) !== contextFingerprint
 			)
 				return false;
 			return (
@@ -558,7 +666,7 @@ export class DynamiteRuntime {
 	 * keep continuity without the compressor re-summarizing material it already
 	 * replaced (docs/ctx-runtime-model.md §4).
 	 */
-	private previousContext(
+	#previousContext(
 		entries: readonly WindowEntry[],
 		window: CompressionWindow,
 		config: DynamiteConfig,
@@ -593,17 +701,17 @@ export class DynamiteRuntime {
 	 * of the free region is not recovery — only a landed block is, and that cannot
 	 * happen while the runs keep failing, so recovery has to be time-based.
 	 */
-	private windowGate(
+	#windowGate(
 		storePath: string,
 		signature: string,
 	): { run: boolean; count: number; waitMs: number } {
-		const now = this.nowMs();
-		const gate = this.attempts.get(storePath);
+		const now = this.#nowMs();
+		const gate = this.#attempts.get(storePath);
 		if (gate && now < gate.retryAfterMs) {
 			return { run: false, count: gate.count, waitMs: gate.retryAfterMs - now };
 		}
 		const count = gate ? gate.count + 1 : 1;
-		this.attempts.set(storePath, {
+		this.#attempts.set(storePath, {
 			signature,
 			count,
 			retryAfterMs:
@@ -613,8 +721,8 @@ export class DynamiteRuntime {
 	}
 
 	/** Wall clock; the host clock is used when it parses, so tests can move it. */
-	private nowMs(): number {
-		const parsed = Date.parse(this.now());
+	#nowMs(): number {
+		const parsed = Date.parse(this.#now());
 		return Number.isFinite(parsed) ? parsed : Date.now();
 	}
 
@@ -623,13 +731,8 @@ export class DynamiteRuntime {
 	 * ones on the current leaf): a rewind must never let a new block reuse an id
 	 * that an off-path record already used.
 	 */
-	private nextBlockId(snapshot: Snapshot): number {
-		let highest = 0;
-		for (const record of readRecords(snapshot.path)) {
-			if (record.type !== "block") continue;
-			if (record.blockId > highest) highest = record.blockId;
-		}
-		return highest + 1;
+	#nextBlockId(snapshot: Snapshot): number {
+		return 1 + snapshot.records.reduce((n, record) => record.type === "block" ? Math.max(n, record.blockId) : n, 0);
 	}
 
 	// -------------------------------------------------------------------- flush
@@ -639,14 +742,12 @@ export class DynamiteRuntime {
 	 * an occupancy or queue limit. It therefore also applies a queued reduce on its
 	 * own; it only refuses when there is nothing at all to apply.
 	 */
-	flush(view: HostView): FlushResult {
+	async flush(view: HostView): Promise<FlushResult> {
 		const config = this.config(view);
-		const snapshot = this.snapshot(view, config);
+		const snapshot = await this.#snapshot(view, config);
 		const ready = candidateBlocks(snapshot);
 		const survey = surveyFor(snapshot, committedBlocks(snapshot));
-		const applicable = survey.items.filter(
-			(item) => item.countable && item.target.kind === "message",
-		).length;
+		const applicable = survey.items.filter((item) => item.countable).length;
 		if (ready.length === 0 && applicable === 0) {
 			return {
 				ok: false,
@@ -654,7 +755,7 @@ export class DynamiteRuntime {
 					"nothing to flush: no completed compaction candidate and no countable reduce item (queue and store unchanged)",
 			};
 		}
-		const committed = this.commitTrigger(view, snapshot, "flush", survey);
+		const committed = await this.#commitTrigger(view, snapshot, "flush", survey);
 		if (!committed.changed) return { ok: false, message: "nothing to apply" };
 		const parts: string[] = [];
 		if (ready.length > 0)
@@ -669,9 +770,9 @@ export class DynamiteRuntime {
 	// ------------------------------------------------------------------- status
 
 	/** `/ctx-info` body. */
-	info(view: HostView): string {
+	async info(view: HostView): Promise<string> {
 		const config = this.config(view);
-		const snapshot = this.snapshot(view, config);
+		const snapshot = await this.#snapshot(view, config);
 		const committed = committedBlocks(snapshot);
 		const ready = candidateBlocks(snapshot);
 		const survey = surveyFor(snapshot, committed);
@@ -681,7 +782,7 @@ export class DynamiteRuntime {
 		lines.push(`session ${snapshot.identity.sessionId}`);
 		lines.push(`store ${snapshot.path}`);
 		lines.push(
-			`turns: current ${snapshot.currentTurn} · steps: current ${snapshot.currentStep} · compressed through step ${snapshot.state.cursor?.compressedThroughStep ?? 0} · candidates cover through step ${this.candidateThroughStep(snapshot, ready)} · compression ${this.inFlight.has(snapshot.path) ? "in flight" : "idle"}`,
+			`turns: current ${snapshot.currentTurn} · steps: current ${snapshot.currentStep} · compressed through step ${snapshot.state.cursor?.compressedThroughStep ?? 0} · candidates cover through step ${this.#candidateThroughStep(snapshot, ready)} · compression ${this.#inFlight.has(snapshot.path) ? "in flight" : "idle"}`,
 		);
 		const committedLabel =
 			committed.length > 0
@@ -708,6 +809,8 @@ export class DynamiteRuntime {
 		lines.push(
 			`ledger: ${snapshot.state.runs.length} run(s) · input ${usage.input} · output ${usage.output} · cacheRead ${usage.cacheRead} · cacheWrite ${usage.cacheWrite}`,
 		);
+		const unknownRuns = snapshot.state.runs.filter((run) => run.usageStatus !== "reported").length;
+		if (unknownRuns) lines.push(`usage: ${unknownRuns} run(s) with unknown usage; ledger totals are reported lower bounds`);
 		return lines.join("\n");
 	}
 
@@ -715,12 +818,12 @@ export class DynamiteRuntime {
 	 * Structured counterpart of `info()` for the `/dynamite` Status category.
 	 * Both read the same snapshot; this one returns values, not prose.
 	 */
-	status(view: HostView): DynamiteStatus {
+	async status(view: HostView): Promise<DynamiteStatus> {
 		const config = this.config(view);
-		const snapshot = this.snapshot(view, config);
+		const snapshot = await this.#snapshot(view, config);
 		const committed = committedBlocks(snapshot);
 		const survey = surveyFor(snapshot, committed);
-		const usage = view.usage();
+		const usage = snapshot.frame.usage;
 		const runs = snapshot.state.runs;
 		const last = runs.at(-1);
 		const status: DynamiteStatus = {
@@ -729,7 +832,7 @@ export class DynamiteRuntime {
 				throughStep: snapshot.state.cursor?.compressedThroughStep ?? 0,
 			},
 			queue: { count: snapshot.state.pending.length, tokens: survey.queuedTokens },
-			compression: this.inFlight.has(snapshot.path) ? "in flight" : "idle",
+			compression: this.#inFlight.has(snapshot.path) ? "in flight" : "idle",
 		};
 		// Occupancy is only meaningful once the host has reported a real window.
 		if (
@@ -748,6 +851,7 @@ export class DynamiteRuntime {
 				stepRange: `${last.stepRange.from}-${last.stepRange.to}`,
 				input: last.usage.input,
 				output: last.usage.output,
+				usageStatus: last.usageStatus ?? "unknown",
 			};
 		const failure = lastFailure(runs);
 		if (failure) status.lastFailure = failure;
@@ -755,7 +859,7 @@ export class DynamiteRuntime {
 	}
 
 	/** Highest step a ready candidate would cover (0 when none). */
-	private candidateThroughStep(
+	#candidateThroughStep(
 		snapshot: Snapshot,
 		blocks: readonly BlockRecord[],
 	): number {
@@ -769,66 +873,55 @@ export class DynamiteRuntime {
 		return through;
 	}
 
-	/**
-	 * Store-only report for any session id, including sessions from another cwd.
-	 * The live session view (turns, protected tail, ordinals) is not available
-	 * for a foreign session, so this stays with what the store itself knows — and
-	 * says so, because it folds every branch, not just one leaf.
-	 */
-	storeReport(sessionId: string): string {
-		const files = findStoreFiles(this.base.agentDir, sessionId);
-		if (files.length === 0) {
-			return `no dynamite store for session ${sessionId} under ${dynamiteSessionsRoot(this.base.agentDir)}`;
-		}
-		return files.map((file) => describeStore(file)).join("\n\n");
-	}
-
 	// ---------------------------------------------------------------- internals
 
-	config(view: HostView): DynamiteConfig {
-		const { config, warnings } = readConfig(this.base.agentDir);
+	config(view?: HostView): DynamiteConfig {
+		const { config, warnings } = normalizeConfig(typeof this.#base.config === "function" ? this.#base.config() : this.#base.config);
 		for (const warning of warnings)
-			this.notifyThrottled(view, `config: ${warning}`, "warning");
+			if (view) this.#notifyThrottled(view, `config: ${warning}`, "warning");
 		return config;
 	}
 
-	private now(): string {
-		return this.base.now ? this.base.now() : new Date().toISOString();
+	#now(): string {
+		return this.#base.now ? this.#base.now() : new Date().toISOString();
 	}
 
-	private notifyThrottled(
+	#notifyThrottled(
 		view: HostView,
 		message: string,
 		level: NotifyLevel,
 	): void {
-		const last = this.notifications.get(message);
+		const last = this.#notifications.get(message);
 		const current = Date.now();
 		if (last !== undefined && current - last < NOTIFY_THROTTLE_MS) return;
-		this.notifications.set(message, current);
-		if (this.shutDown) return;
+		this.#notifications.set(message, current);
+		if (this.#shutDown) return;
 		// Never let a notification escape into the caller: this runs on async
 		// completion paths whose rejections are unhandled and end the process.
 		try {
-			view.notify(message, level);
+			view.notify?.(message, level);
 		} catch {
 			// host context already gone; the store keeps the durable record
 		}
 	}
 
-	private snapshot(view: HostView, config: DynamiteConfig): Snapshot {
-		return buildSnapshot({
-			agentDir: this.base.agentDir,
-			session: view.session(),
-			leafId: view.leafId(),
-			fileEntries: view.fileEntries(),
-			contextEntries: view.contextEntries(),
-			toMessages: view.toMessages,
-			toContextMessages: view.toContextMessages,
-			protectedTail: config.protectedTail,
-		});
+	async #snapshot(view: HostView, config: DynamiteConfig, completionKey?: string): Promise<Snapshot> {
+		if (this.#shutDown) throw new Error("Dynamite shutdown");
+		let received: RuntimeFrame;
+		try { received = await view.readFrame(); }
+		catch (error) {
+			if (completionKey) this.#storageFaults.set(completionKey, "unknown storage: unreadable completion frame: " + describeError(error));
+			throw error;
+		}
+		if (this.#shutDown) throw new Error("Dynamite shutdown");
+		if (this.#storageFaults.has(received.artifacts.key)) throw new Error(this.#storageFaults.get(received.artifacts.key));
+		// Never clone the opaque basis. Only copy untrusted DTO data.
+		const frame = { ...received, lifecycle: structuredClone(received.lifecycle), session: structuredClone(received.session), fileEntries: structuredClone(received.fileEntries), rawMessages: structuredClone(received.rawMessages), contextEntries: structuredClone(received.contextEntries), artifacts: { ...received.artifacts, records: structuredClone(received.artifacts.records) } };
+		try { return buildSnapshot({ frame, protectedTail: config.protectedTail }); }
+		catch (error) { this.#storageFaults.set(frame.artifacts.key, describeError(error)); throw error; }
 	}
 
-	private restoreCompressionPlans(
+	#restoreCompressionPlans(
 		snapshot: Snapshot,
 		entries: readonly WindowEntry[],
 		config: DynamiteConfig,
@@ -914,18 +1007,20 @@ export class DynamiteRuntime {
 				window: restoredWindow,
 				stepRange: run.stepRange,
 				context,
+				targetContentVersions: run.windowContentVersions,
+				contextContentVersions: run.contextContentVersions,
 				windowFingerprint:
 					run.windowFingerprint ??
-					messageFingerprint(windowMessages(restoredWindow)),
+					contentFingerprint(windowMessages(restoredWindow)),
 				contextFingerprint:
 					run.contextFingerprint ??
-					(context ? messageFingerprint(context.messages) : undefined),
+					(context ? contentFingerprint(context.messages) : undefined),
 			});
 		}
 		return plans.length > 0 ? plans : undefined;
 	}
 
-	private projectOnce(
+	#projectOnce(
 		snapshot: Snapshot,
 		messages: MessageLike[],
 	): ProjectionOutcome {
@@ -939,137 +1034,46 @@ export class DynamiteRuntime {
 		});
 	}
 
-	private write(snapshot: Snapshot, records: StoreRecord[]): void {
-		const header = makeHeader(snapshot.identity, this.base.version, this.now());
-		appendRecords(snapshot.path, records, { header });
-	}
-
-	/** Stores a finished run and reports it. Runs on the async completion path. */
-	private finishCompression(
-		view: HostView,
-		snapshot: Snapshot,
-		window: CompressionWindow,
-		outcome: CompressionOutcome,
-		options: { keepInFlight?: boolean; notifyFailure?: boolean } = {},
-	): boolean {
-		if (!options.keepInFlight) this.inFlight.delete(snapshot.path);
-		const span = `steps ${outcome.run.stepRange.from}-${outcome.run.stepRange.to}`;
-
-		if (
-			outcome.status === "ok" &&
-			!this.sourcesStillUsable(view, outcome.block)
-		) {
-			const superseded: RunRecord = {
-				type: "run",
-				id: outcome.run.id,
-				timestamp: outcome.run.timestamp,
-				atHostEntryId: null,
-				stepRange: outcome.run.stepRange,
-				model: outcome.run.model,
-				usage: outcome.run.usage,
-				outcome: "superseded",
-			};
-			if (!this.writeSafely(view, snapshot, [superseded])) return false;
-			this.notifyThrottled(
-				view,
-				`compression superseded (${span}): its source entries left the current branch; tokens are still in the ledger`,
-				"warning",
-			);
-			return true;
-		}
-
-		const records: StoreRecord[] =
-			outcome.status === "ok" ? [outcome.run, outcome.block] : [outcome.run];
-		if (!this.writeSafely(view, snapshot, records)) return false;
-
-		if (outcome.status === "ok") {
-			if (!options.keepInFlight) this.attempts.delete(snapshot.path);
-			const size = window.oversized
-				? `, ${window.tokens} tok > compressionMaxWindowTokens (single turn)`
-				: "";
-			this.notifyThrottled(
-				view,
-				`Compaction:${outcome.block.blockId} ready (${window.entryIds.length} entries, ${span}${size}); commits at the next trigger`,
-				"info",
-			);
-			return true;
-		}
-
-		if (options.notifyFailure === false) return true;
-		if (outcome.status === "rejected") {
-			this.notifyThrottled(
-				view,
-				`compression rejected (${span}): ${outcome.reason}`,
-				"warning",
-			);
-			return true;
-		}
-		this.notifyThrottled(
-			view,
-			`compression failed (${span}): ${outcome.error}`,
-			"error",
-		);
-		return true;
-	}
-
-	private writeSafely(
-		view: HostView,
-		snapshot: Snapshot,
-		records: StoreRecord[],
-	): boolean {
+	async #write(snapshot: Snapshot, records: StoreRecord[], job?: CompressionJob): Promise<string> {
+		if (this.#shutDown) throw new Error("Dynamite shutdown");
+		if (this.#storageFaults.has(snapshot.path)) throw new Error(this.#storageFaults.get(snapshot.path));
 		try {
-			this.write(snapshot, records);
-			return true;
+			const receipt = await this.#base.ports.append({ basis: snapshot.frame.basis, artifactKey: snapshot.path, expectedVersion: snapshot.frame.artifacts.version, records, job });
+			if (receipt.status !== "committed" || !receipt.version || receipt.version === snapshot.frame.artifacts.version)
+				throw new Error(receipt.status === "committed" ? "invalid persistence receipt" : receipt.error);
+			return receipt.version;
 		} catch (error) {
-			this.notifyThrottled(
-				view,
-				`compression result could not be stored: ${describeError(error)}`,
-				"error",
-			);
-			return false;
+			const detail = "storage persistence failed or unknown: " + describeError(error);
+			this.#storageFaults.set(snapshot.path, detail);
+			throw new Error(detail);
 		}
 	}
 
-	/** True while a finished block is still usable and would pass commit readiness. */
-	private sourcesStillUsable(view: HostView, block: BlockRecord): boolean {
-		try {
-			const current = this.snapshot(view, this.config(view));
-			if (!block.originalBlockIds.every((id) => current.visibleIds.has(id)))
-				return false;
-			// Readiness must agree with the commit path: a window that split a native
-			// call/result association is held as `incomplete-tool-pair` at commit
-			// time, so it must not be announced as a ready candidate now.
-			return blockReadiness(
-				{
-					blockId: block.blockId,
-					originalBlockIds: block.originalBlockIds,
-					text: block.text,
-					verified: block.verified,
-				},
-				current.visibleIds,
-				current.protectedIds,
-				current.boundaryIds,
-				current.visible,
-			).ready;
-		} catch {
-			// A host read failure must not lose a finished block.
-			return true;
+	async #afterTrigger(view: HostView, config: DynamiteConfig, before: Snapshot, expectedVersion: string): Promise<Snapshot> {
+		const current = await this.#snapshot(view, config);
+		this.#checkLifecycle(before, current);
+		if (current.path !== before.path || current.frame.artifacts.version !== expectedVersion) {
+			const error = "unknown storage: post-trigger artifact version mismatch";
+			this.#storageFaults.set(before.path, error);
+			throw new Error(error);
 		}
+		return current;
 	}
 
 	/** Commits a trigger: candidate blocks plus the reduce items it may apply. */
-	private commitTrigger(
+	async #commitTrigger(
 		view: HostView,
 		snapshot: Snapshot,
 		cause: TriggerCause,
 		survey: ReturnType<typeof surveyFor>,
-	): { changed: boolean; reducedTargets: QueueTarget[]; blockIds: number[] } {
+	): Promise<{ changed: boolean; reducedTargets: QueueTarget[]; blockIds: number[]; artifactVersion?: string }> {
 		const ready = candidateBlocks(snapshot);
 		const reduceTargets = selectTriggerTargets(survey.items);
 		if (ready.length === 0 && reduceTargets.length === 0) {
 			return { changed: false, reducedTargets: [], blockIds: [] };
 		}
 
+		await this.#summaryRanges(snapshot, ready);
 		const records: StoreRecord[] = [];
 		if (reduceTargets.length > 0) {
 			const releasedTokens = survey.items.reduce(
@@ -1079,7 +1083,7 @@ export class DynamiteRuntime {
 			records.push({
 				type: "reduce",
 				id: newRecordId(),
-				timestamp: this.now(),
+				timestamp: this.#now(),
 				atHostEntryId: snapshot.leafId,
 				op: "apply",
 				targets: reduceTargets,
@@ -1091,27 +1095,28 @@ export class DynamiteRuntime {
 		records.push({
 			type: "cursor",
 			id: newRecordId(),
-			timestamp: this.now(),
+			timestamp: this.#now(),
 			atHostEntryId: snapshot.leafId,
-			compressedThroughStep: this.compressedThroughStep(snapshot, ready),
+			compressedThroughStep: this.#compressedThroughStep(snapshot, ready),
 			protectedTail: { ...this.config(view).protectedTail },
 			lastTrigger: {
 				cause,
-				tokensBefore: view.usage()?.tokens ?? 0,
+				tokensBefore: snapshot.frame.usage?.tokens ?? 0,
 				appliedBlockIds: ready.map((block) => block.blockId),
 			},
 		});
 
-		this.write(snapshot, records);
+		const artifactVersion = await this.#write(snapshot, records);
 		return {
 			changed: true,
+			artifactVersion,
 			reducedTargets: reduceTargets,
 			blockIds: ready.map((block) => block.blockId),
 		};
 	}
 
 	/** Highest step index covered by the blocks this trigger commits. */
-	private compressedThroughStep(
+	#compressedThroughStep(
 		snapshot: Snapshot,
 		blocks: readonly BlockRecord[],
 	): number {
@@ -1162,35 +1167,4 @@ function formatTimeline(runs: readonly RunRecord[]): string {
 			`t${stretch.from}-${stretch.to} ${stretch.model}${stretch.failures > 0 ? ` (${stretch.failures} not accepted)` : ""}`,
 	);
 	return stretches.length > 0 ? stretches.join(" · ") : "none yet";
-}
-
-/** Store-only view, used for foreign sessions. */
-function describeStore(path: string): string {
-	const state = foldRecords(readRecords(path), null);
-	const committed = [...state.committedBlockIds].sort((a, b) => a - b);
-	const uncommitted = [...state.blocks.keys()]
-		.filter((id) => !state.committedBlockIds.has(id))
-		.sort((a, b) => a - b);
-	const usage = totalUsage(state.runs);
-	const list = (ids: number[]) => (ids.length > 0 ? ` (${ids.join(",")})` : "");
-	const lines: string[] = [];
-
-	lines.push(`store ${path}`);
-	lines.push("scope: every branch in this file (no live leaf view)");
-	lines.push(
-		`blocks: committed ${committed.length}${list(committed)} · uncommitted ${uncommitted.length}${list(uncommitted)}`,
-	);
-	lines.push(
-		`queue ${state.pending.length} item(s) · applied ${state.applied.length}`,
-	);
-	lines.push(
-		`compressed through step ${state.cursor?.compressedThroughStep ?? 0}${state.cursor?.lastTrigger ? ` · last trigger ${state.cursor.lastTrigger.cause}` : ""}`,
-	);
-	lines.push(`models: ${formatTimeline(state.runs)}`);
-	const failure = lastFailure(state.runs);
-	if (failure) lines.push(`last failure: ${failure}`);
-	lines.push(
-		`ledger: ${state.runs.length} run(s) · input ${usage.input} · output ${usage.output} · cacheRead ${usage.cacheRead} · cacheWrite ${usage.cacheWrite}`,
-	);
-	return lines.join("\n");
 }

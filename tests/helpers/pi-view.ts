@@ -1,7 +1,7 @@
-import type { EntryLike, MessageLike } from "./entries.ts";
-import type { HostView, NotifyLevel } from "./runtime.ts";
-import type { ContextUsageLike } from "./queue.ts";
-import type { SessionIdentityInput } from "./store.ts";
+import type { EntryLike, MessageLike } from "../../src/entries.ts";
+import type { NotifyLevel } from "../../src/runtime.ts";
+import type { ContextUsageLike } from "../../src/queue.ts";
+import type { SessionIdentityInput } from "../../src/store.ts";
 
 type ProjectedEntry = {
 	sourceEntry: EntryLike;
@@ -55,7 +55,7 @@ function withoutSystemMessages(messages: MessageLike[]): MessageLike[] {
 export function createPiHostView(
 	ctx: PiContextLike,
 	toMessages: (entry: EntryLike) => MessageLike[],
-): HostView {
+) {
 	let projectedMessages = new Map<string, MessageLike[]>();
 	const projectedEntries = (): EntryLike[] => {
 		const projection = ctx.sessionManager.buildSessionProjection?.();

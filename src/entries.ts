@@ -108,7 +108,7 @@ export function isStepStartEntry(
  * window never crosses one. They are the only material in the request that no
  * pi-dynamite record may claim, because another writer already summarized it.
  */
-const BOUNDARY_ROLES = new Set(["branchSummary", "compactionSummary"]);
+const BOUNDARY_ROLES = new Set(["system", "branchSummary", "compactionSummary"]);
 
 function isBoundaryMessage(message: MessageLike): boolean {
 	return BOUNDARY_ROLES.has(message.role);

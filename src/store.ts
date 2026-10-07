@@ -1,28 +1,11 @@
 /**
- * pi-dynamite's own per-session store.
+ * Pure record codec and fold for Dynamite's per-session artifact log.
  *
- * Layout mirrors the Pi session storage so the mapping is 1:1 by name
- * (see docs/ctx-runtime-model.md §8):
- *
- *   <agentDir>/dynamite/sessions/<cwd encoding>/<Pi session file name>
- *
- * The file is append-only JSONL: one header record plus run / block / reduce /
- * cursor records. Records are anchored to the host tree through
- * `atHostEntryId` (the host leaf when the record was written); the effective
- * state for a request is the fold of records whose anchor is an ancestor-or-self
- * of the current host leaf. That keeps branch semantics identical to the host's
- * own "resolve along the current leaf path" rule without maintaining a second
- * tree.
+ * Acquisition and physical persistence are provided by the host ports. The
+ * historical Pi JSONL layout is retained only in test helpers and git history.
+ * Records are anchored through atHostEntryId and fold only along the current
+ * ancestor path, preserving branch semantics without a second session tree.
  */
-
-import {
-	appendFileSync,
-	existsSync,
-	mkdirSync,
-	readFileSync,
-	readdirSync,
-} from "node:fs";
-import { dirname, join } from "node:path";
 
 export const DYNAMITE_DIR_NAME = "dynamite";
 export const DYNAMITE_SESSIONS_DIR_NAME = "sessions";
@@ -57,6 +40,10 @@ export type RunRecord = {
 	stepRange: { from: number; to: number };
 	model: { provider: string; id: string };
 	usage: UsageRecord;
+	/** Missing provider reports are unknown spend, not confirmed zero. */
+	usageStatus?: "reported" | "unknown";
+	planId?: string;
+	attemptIndex?: number;
 	outcome: RunOutcome;
 	blockId?: number;
 	/** Assistant steps of the read-only previous context sent with the window. */
@@ -65,6 +52,8 @@ export type RunRecord = {
 	windowEntryIds?: string[];
 	/** Fingerprint of the exact target messages sent to the compressor. */
 	windowFingerprint?: string;
+	windowContentVersions?: string[];
+	contextContentVersions?: string[];
 	/** Exact source entries of the read-only previous context, when present. */
 	contextEntryIds?: string[];
 	/** Fingerprint of the exact previous-context messages sent to the compressor. */
@@ -85,6 +74,12 @@ export type BlockRecord = {
 	text: string;
 	runId: string;
 	verified: boolean;
+	/** SHA-256 of effective target/context messages for later application. */
+	sourceFingerprint?: string;
+	sourceContentVersions?: string[];
+	contextContentVersions?: string[];
+	contextEntryIds?: string[];
+	contextFingerprint?: string;
 };
 
 export type ReduceOperation = "queue" | "unqueue" | "apply";
@@ -159,39 +154,6 @@ export type SessionIdentity = {
 /** Session identity without the agent dir (which the engine holds separately). */
 export type SessionIdentityInput = Omit<SessionIdentity, "agentDir">;
 
-export function dynamiteRoot(agentDir: string): string {
-	return join(agentDir, DYNAMITE_DIR_NAME);
-}
-
-export function dynamiteSessionsRoot(agentDir: string): string {
-	return join(dynamiteRoot(agentDir), DYNAMITE_SESSIONS_DIR_NAME);
-}
-
-/** cwd encoding used by the host for its session directory. */
-export function encodeCwd(cwd: string): string {
-	return `--${cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
-}
-
-function baseName(filePath: string): string {
-	const parts = filePath.split(/[/\\]/);
-	return parts.at(-1) || "";
-}
-
-/**
- * Store path for one host session file. Falls back to `<sessionId>.jsonl` when
- * the host session file path is unknown (in-memory sessions).
- */
-export function storePathFor(identity: SessionIdentity): string {
-	const dir = join(
-		dynamiteSessionsRoot(identity.agentDir),
-		encodeCwd(identity.cwd),
-	);
-	const file = identity.sessionFile
-		? baseName(identity.sessionFile)
-		: `${identity.sessionId}.jsonl`;
-	return join(dir, file);
-}
-
 export function makeHeader(
 	identity: SessionIdentity,
 	version: string,
@@ -204,7 +166,7 @@ export function makeHeader(
 		timestamp: now,
 		cwd: identity.cwd,
 		sessionFile: identity.sessionFile
-			? baseName(identity.sessionFile)
+			? identity.sessionFile.split(/[/\\]/).at(-1) || ""
 			: `${identity.sessionId}.jsonl`,
 		plugin: { name: PLUGIN_NAME, version },
 	};
@@ -214,21 +176,6 @@ export function makeHeader(
 
 export function newRecordId(): string {
 	return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-/** Appends records, creating the file and its header when missing. */
-export function appendRecords(
-	path: string,
-	records: StoreRecord[],
-	options: { header?: HeaderRecord } = {},
-): void {
-	if (records.length === 0) return;
-	mkdirSync(dirname(path), { recursive: true });
-	let payload = "";
-	if (!existsSync(path) && options.header)
-		payload += `${JSON.stringify(options.header)}\n`;
-	for (const record of records) payload += `${JSON.stringify(record)}\n`;
-	appendFileSync(path, payload, "utf8");
 }
 
 function asString(value: unknown): string | undefined {
@@ -345,10 +292,19 @@ function parseRun(raw: Record<string, unknown>): RunRecord | undefined {
 		usage: { input, output, cacheRead, cacheWrite },
 		outcome,
 	};
+	if (raw.usageStatus === "reported" || raw.usageStatus === "unknown") run.usageStatus = raw.usageStatus;
+	const planId = asString(raw.planId);
+	if (planId !== undefined) run.planId = planId;
+	const attemptIndex = asNumber(raw.attemptIndex);
+	if (attemptIndex !== undefined) run.attemptIndex = attemptIndex;
 	const blockId = asNumber(raw.blockId);
 	if (blockId !== undefined) run.blockId = blockId;
 	const windowEntryIds = asStringArray(raw.windowEntryIds);
 	if (windowEntryIds !== undefined) run.windowEntryIds = windowEntryIds;
+	const windowContentVersions = asStringArray(raw.windowContentVersions);
+	if (windowContentVersions) run.windowContentVersions = windowContentVersions;
+	const contextContentVersions = asStringArray(raw.contextContentVersions);
+	if (contextContentVersions) run.contextContentVersions = contextContentVersions;
 	const windowFingerprint = asString(raw.windowFingerprint);
 	if (windowFingerprint !== undefined) run.windowFingerprint = windowFingerprint;
 	const contextEntryIds = asStringArray(raw.contextEntryIds);
@@ -383,12 +339,8 @@ function parseBlock(raw: Record<string, unknown>): BlockRecord | undefined {
 		return undefined;
 	if (text === undefined || runId === undefined) return undefined;
 
-	const originals = Array.isArray(raw.originalBlockIds)
-		? raw.originalBlockIds.filter(
-				(entry): entry is string => typeof entry === "string",
-			)
-		: [];
-	if (originals.length === 0) return undefined;
+	const originals = asStringArray(raw.originalBlockIds);
+	if (!originals || originals.length === 0) return undefined;
 
 	return {
 		type: "block",
@@ -400,6 +352,11 @@ function parseBlock(raw: Record<string, unknown>): BlockRecord | undefined {
 		text,
 		runId,
 		verified: raw.verified === true,
+		...(raw.sourceFingerprint !== undefined ? { sourceFingerprint: asString(raw.sourceFingerprint) } : {}),
+		...(raw.sourceContentVersions !== undefined ? { sourceContentVersions: asStringArray(raw.sourceContentVersions) } : {}),
+		...(raw.contextContentVersions !== undefined ? { contextContentVersions: asStringArray(raw.contextContentVersions) } : {}),
+		...(raw.contextEntryIds !== undefined ? { contextEntryIds: asStringArray(raw.contextEntryIds) } : {}),
+		...(raw.contextFingerprint !== undefined ? { contextFingerprint: asString(raw.contextFingerprint) } : {}),
 	};
 }
 
@@ -414,7 +371,7 @@ function parseReduce(raw: Record<string, unknown>): ReduceRecord | undefined {
 	const targets = parsed.filter(
 		(target): target is ReduceTargetRecord => target !== undefined,
 	);
-	if (targets.length === 0) return undefined;
+	if (targets.length === 0 || targets.length !== parsed.length) return undefined;
 
 	const record: ReduceRecord = {
 		type: "reduce",
@@ -485,9 +442,10 @@ function parseCursor(raw: Record<string, unknown>): CursorRecord | undefined {
  * broken record must not reach the fold — a `{type:"reduce"}` line without
  * targets would otherwise throw on every request that reads the store.
  */
-function asRecord(value: unknown): StoreRecord | undefined {
+export function decodeRecord(value: unknown): StoreRecord | undefined {
 	const raw = fields(value);
 	if (!raw) return undefined;
+	if (!validRecordFields(raw)) return undefined;
 	switch (raw.type) {
 		case "dynamite-header":
 			return parseHeader(raw);
@@ -504,21 +462,53 @@ function asRecord(value: unknown): StoreRecord | undefined {
 	}
 }
 
-export function readRecords(path: string): StoreRecord[] {
-	if (!existsSync(path)) return [];
-	const raw = readFileSync(path, "utf8");
-	const records: StoreRecord[] = [];
-	for (const line of raw.split("\n")) {
-		const trimmed = line.trim();
-		if (!trimmed) continue;
-		try {
-			const record = asRecord(JSON.parse(trimmed));
-			if (record) records.push(record);
-		} catch {
-			// A malformed line must not take the whole store down; skip it.
-		}
+function validRecordFields(raw: Record<string, unknown>): boolean {
+	const string = (value: unknown) => typeof value === "string" && value.length > 0;
+	const number = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0;
+	const integer = (value: unknown) => number(value) && Number.isSafeInteger(value);
+	const blockId = (value: unknown) => integer(value) && (value as number) > 0;
+	const strings = (value: unknown) => Array.isArray(value) && value.every(string);
+	const range = (value: unknown) => { const r = fields(value); return !!r && integer(r.from) && integer(r.to) && (r.to as number) >= (r.from as number); };
+	const optional = (key: string, valid: (value: unknown) => boolean) => raw[key] === undefined || valid(raw[key]);
+	if (!string(raw.id) || !string(raw.timestamp)) return false;
+	if (raw.type === "dynamite-header") {
+		const plugin = fields(raw.plugin);
+		return raw.schemaVersion === STORE_SCHEMA_VERSION && typeof raw.cwd === "string" && string(raw.sessionFile) && !!plugin && string(plugin.name) && string(plugin.version) && optional("parentSession", string);
 	}
-	return records;
+	if (raw.atHostEntryId !== null && !string(raw.atHostEntryId)) return false;
+	if (raw.type === "block") return blockId(raw.blockId) && strings(raw.originalBlockIds) && (raw.originalBlockIds as string[]).length > 0 && string(raw.runId) && typeof raw.text === "string" && typeof raw.verified === "boolean" &&
+		["sourceFingerprint", "contextFingerprint"].every((key) => optional(key, string)) &&
+		["contextEntryIds", "sourceContentVersions", "contextContentVersions"].every((key) => optional(key, strings)) &&
+		(raw.sourceContentVersions === undefined || (raw.sourceContentVersions as string[]).length === (raw.originalBlockIds as string[]).length) &&
+		(raw.contextContentVersions === undefined || (raw.contextContentVersions as string[]).length === ((raw.contextEntryIds as string[] | undefined)?.length ?? 0));
+	if (raw.type === "run") {
+		const usage = fields(raw.usage);
+		return !!usage && number(usage.input) && number(usage.output) &&
+			(usage.cacheRead === undefined || number(usage.cacheRead)) && (usage.cacheWrite === undefined || number(usage.cacheWrite)) &&
+			range(raw.stepRange ?? raw.turnRange) && optional("contextStepRange", range) &&
+			["planId", "error", "reason", "windowFingerprint", "contextFingerprint"].every((key) => optional(key, (value) => typeof value === "string")) &&
+			["windowEntryIds", "contextEntryIds", "windowContentVersions", "contextContentVersions"].every((key) => optional(key, strings)) &&
+			["attemptIndex", "blockId"].every((key) => optional(key, blockId)) &&
+			(raw.usageStatus === undefined || raw.usageStatus === "reported" || raw.usageStatus === "unknown");
+	}
+	if (raw.type === "reduce") return Array.isArray(raw.targets) && raw.targets.length > 0 && raw.targets.every((value) => {
+		const target = fields(value);
+		return !!target && (target.kind === "message" ? string(target.entryId) : target.kind === "block" && blockId(target.blockId));
+	}) && (raw.source === undefined || raw.source === "user" || raw.source === "model") && optional("trigger", string) && optional("releasedTokens", number);
+	if (raw.type === "cursor") {
+		const tail = fields(raw.protectedTail), trigger = fields(raw.lastTrigger);
+		return integer(raw.compressedThroughStep ?? raw.compressedThroughTurn) && !!tail && integer(tail.steps ?? tail.turns) && number(tail.tokens) &&
+			(raw.lastTrigger === undefined || (!!trigger && ["flush", "occupancy", "reduce-threshold"].includes(trigger.cause as string) && number(trigger.tokensBefore) && Array.isArray(trigger.appliedBlockIds) && trigger.appliedBlockIds.every(blockId)));
+	}
+	return false;
+}
+
+export function decodeRecords(values: readonly unknown[]): StoreRecord[] {
+	return values.map((value, index) => {
+		const record = decodeRecord(value);
+		if (!record) throw new Error(`unknown storage: invalid record at index ${index}`);
+		return record;
+	});
 }
 
 function isOnPath(
@@ -540,34 +530,6 @@ function sameTarget(a: ReduceTargetRecord, b: ReduceTargetRecord): boolean {
 		return a.entryId === b.entryId;
 	if (a.kind === "block" && b.kind === "block") return a.blockId === b.blockId;
 	return false;
-}
-
-/**
- * Store files belonging to one session id, wherever that session was run: the
- * store mirrors the host file name, which embeds the id, so a cross-session
- * lookup needs no host session manager.
- */
-export function findStoreFiles(agentDir: string, sessionId: string): string[] {
-	const root = dynamiteSessionsRoot(agentDir);
-	if (!existsSync(root)) return [];
-	const matches: string[] = [];
-	const suffix = `_${sessionId}.jsonl`;
-
-	for (const entry of readdirSync(root, { withFileTypes: true })) {
-		if (!entry.isDirectory()) continue;
-		const dirPath = join(root, entry.name);
-		for (const file of readdirSync(dirPath)) {
-			if (file === `${sessionId}.jsonl` || file.endsWith(suffix))
-				matches.push(join(dirPath, file));
-		}
-	}
-	return matches.sort(compareStrings);
-}
-
-function compareStrings(a: string, b: string): number {
-	if (a < b) return -1;
-	if (a > b) return 1;
-	return 0;
 }
 
 /**
@@ -633,14 +595,6 @@ export function foldRecords(
 	}
 
 	return state;
-}
-
-export function loadState(
-	path: string,
-	ancestors: ReadonlySet<string>,
-): { state: StoreState; path: string } {
-	const records = readRecords(path);
-	return { state: foldRecords(records, ancestors), path };
 }
 
 /** Sum of usage over every run, including rejected/failed/superseded ones. */

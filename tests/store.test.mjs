@@ -15,7 +15,7 @@ import {
 	readRecords,
 	storePathFor,
 	totalUsage,
-} from "../src/store.ts";
+} from "./helpers/fs-store.ts";
 
 const SESSION_ID = "01a0ae12-dc6d-7025-8205-1fca30eb40c1";
 
@@ -323,7 +323,7 @@ test("a foreign store folds every record regardless of anchors", () => {
 	assert.equal(foldRecords(records, null).offPath, 0);
 });
 
-test("malformed lines are skipped instead of breaking every later request", () => {
+test("malformed storage is rejected instead of skipping unknown records", () => {
 	const agentDir = mkdtempSync(join(tmpdir(), "dynamite-store-"));
 	const identity = {
 		agentDir,
@@ -379,9 +379,5 @@ test("malformed lines are skipped instead of breaking every later request", () =
 		].join("\n"),
 	);
 
-	const records = readRecords(path);
-	assert.equal(records.length, 2); // header + the one good block
-	const state = foldRecords(records, null);
-	assert.equal(state.blocks.size, 1);
-	assert.equal(state.pending.length, 0);
+	assert.throws(() => readRecords(path), /JSON|invalid|storage/);
 });
