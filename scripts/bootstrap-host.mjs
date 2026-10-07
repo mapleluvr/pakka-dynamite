@@ -40,4 +40,4 @@ const installed = join(destination, "pakka-agent-0.1.0.tgz");
 if (resolve(tarball) !== resolve(installed)) copyFileSync(tarball, installed);
 writeFileSync(join(destination, "provenance.json"), JSON.stringify({ name: manifest.name, version: manifest.version,
 	source: input, sha256: createHash("sha256").update(readFileSync(installed)).digest("hex") }, null, 2) + "\n");
-console.log("Prepared artifacts/dependencies/pakka-agent-0.1.0.tgz; regenerate package-lock with npm install --package-lock-only when its bytes change, then npm ci.");
+console.log("Prepared artifacts/dependencies/pakka-agent-0.1.0.tgz; when its bytes change run npm install --package-lock-only --ignore-scripts --no-audit --no-fund --save-dev @pakka/agent@file:artifacts/dependencies/pakka-agent-0.1.0.tgz, review the integrity change, then npm ci.");
