@@ -30,6 +30,7 @@ import {
 	blockReadiness,
 	coveredEntryIds,
 	selectAppliedBlocks,
+	sourceOrderedBlocks,
 	type ProjectionBlock,
 	type ProjectionState,
 	type VisibleEntry,
@@ -185,7 +186,7 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
 	};
 }
 
-/** Blocks a trigger has committed, in block order. */
+/** Blocks a trigger has committed, in current source order. */
 export function committedBlocks(snapshot: Snapshot): BlockRecord[] {
 	const blocks: BlockRecord[] = [];
 	for (const blockId of snapshot.state.committedBlockIds) {
@@ -203,7 +204,7 @@ export function committedBlocks(snapshot: Snapshot): BlockRecord[] {
 		// in the fold and continue to fail closed at publication.
 		if (readiness.ready) blocks.push(block);
 	}
-	return blocks.sort((a, b) => a.blockId - b.blockId);
+	return sourceOrderedBlocks(blocks, snapshot.visible);
 }
 
 export function appliedCommittedBlocks(snapshot: Snapshot): BlockRecord[] {
@@ -227,7 +228,7 @@ export function activeCoverageBlocks(snapshot: Snapshot): BlockRecord[] {
 	const byId = new Map<number, BlockRecord>();
 	for (const block of [...appliedCommittedBlocks(snapshot), ...activeCandidateBlocks(snapshot)])
 		byId.set(block.blockId, block);
-	return [...byId.values()].sort((a, b) => a.blockId - b.blockId);
+	return sourceOrderedBlocks([...byId.values()], snapshot.visible);
 }
 
 export function projectionBlocks(
@@ -271,14 +272,12 @@ export function projectionState(snapshot: Snapshot): ProjectionState {
 }
 
 /**
- * Verified blocks whose sources are still visible and unprotected, in block
+ * Verified blocks whose sources are still visible and unprotected, in source
  * order. Blocks only become candidates as a prefix: a hole stops the scan so a
  * later block can never overtake an earlier one.
  */
 export function candidates(snapshot: Snapshot): BlockRecord[] {
-	const all = [...snapshot.state.blocks.values()].sort(
-		(a, b) => a.blockId - b.blockId,
-	);
+	const all = sourceOrderedBlocks([...snapshot.state.blocks.values()], snapshot.visible);
 	const result: BlockRecord[] = [];
 	for (const block of all) {
 		if (snapshot.state.committedBlockIds.has(block.blockId)) continue;

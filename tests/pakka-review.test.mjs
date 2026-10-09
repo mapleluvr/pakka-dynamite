@@ -1,6 +1,34 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createDynamite } from "../index.ts";
+
+for (const committed of [true, false])
+	test(`multiple ${committed ? "committed source" : "candidate context"} blocks rebuild in source order on the next wire`, async () => {
+		const f = await fixture("rebuilt-source-order-" + committed, (payload) => ({ text: payload.model.endsWith("-summary") ? SUMMARY : "MAIN" }));
+		let service;
+		try {
+			const host = await f.start(), user = await turns(host, committed ? 5 : 4), { owner, binding } = activate(host);
+			service = createDynamite(binding, { config: { ...smallConfig, autoCompress: true, compressionMaxWindowTokens: 10, compressionContextSteps: committed ? 0 : 2 } });
+			await service.compress();
+			const original = binding.readFrame().artifacts.records.filter(record => record.type === "block");
+			assert.equal(original.length, committed ? 4 : 3);
+			if (committed) assert.equal((await service.flush()).ok, true);
+			service.configure({ autoCompress: false });
+			const edited = committed ? original[0].originalBlockIds[0] : original[1].contextEntryIds[0];
+			assert.equal((await owner.commit(owner.capture(), { type: "edit", targetId: edited, text: "EDITED-EARLY-SOURCE" })).status, "committed");
+			service.configure({ autoCompress: true }); await service.compress();
+			assert.equal((await service.flush()).ok, true);
+			assert.equal((await service.status()).blocks.count, committed ? 4 : 3);
+			const records = binding.readFrame().artifacts.records;
+			assert.deepEqual(records.filter(record => record.type === "block").slice(0, original.length), original, "raw records and stable IDs remain intact");
+			service.configure({ autoCompress: false });
+			const before = f.requests.length;
+			await user.submit({ key: "rebuilt-next", text: "NEXT" }); await host.waitForIdle();
+			assert.equal(host.view().phase, "ready", host.view().lastError);
+			assert.equal(f.requests.length, before + 1, "the next main request reaches the real provider");
+			assert.deepEqual([...wireText(f.requests.at(-1)).matchAll(/\[Compaction:(\d+)\]/g)].map(match => Number(match[1])), committed ? [5, 2, 3, 4] : [4, 5, 3]);
+		} finally { service?.dispose(); await f.close(); }
+	});
 import { fixture, turns, activate, smallConfig, SUMMARY, wireText } from "./helpers/pakka-fixture.mjs";
 
 test("invalid committed coverage retires and permits a new valid prefix", async () => {

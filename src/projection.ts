@@ -244,6 +244,15 @@ export function blockReadiness(
 	return { ready: true };
 }
 
+/** Stable block IDs identify records; current source position determines request order. */
+export function sourceOrderedBlocks<T extends ProjectionBlock>(blocks: readonly T[], visible: readonly VisibleEntry[]): T[] {
+	const positions = new Map(visible.map((entry, index) => [entry.entryId, index]));
+	// Unknown sources precede verifiable ranges so prefix selection stays closed
+	// until readiness rejects them; absent provenance must never be sorted away.
+	return [...blocks].sort((a, b) =>
+		(positions.get(a.originalBlockIds[0]) ?? -1) - (positions.get(b.originalBlockIds[0]) ?? -1) || a.blockId - b.blockId);
+}
+
 /**
  * Decides which committed blocks land in this request: the longest prefix whose
  * source entries are all visible, none of which sits in the protected tail, and
@@ -259,7 +268,7 @@ export function selectAppliedBlocks(
 	applied: ProjectionBlock[];
 	pending: { blockId: number; reason: PendingBlockReason }[];
 } {
-	const ordered = [...blocks].sort((a, b) => a.blockId - b.blockId);
+	const ordered = sourceOrderedBlocks(blocks, visible);
 	const applied: ProjectionBlock[] = [];
 	const pending: { blockId: number; reason: PendingBlockReason }[] = [];
 	let prefixClosed = false;
