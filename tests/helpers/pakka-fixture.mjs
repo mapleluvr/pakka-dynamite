@@ -21,7 +21,7 @@ export async function fixture(name, reply = () => ({ text: "MAIN-ANSWER" })) {
 		response.writeHead(200, { "content-type": "text/event-stream" });
 		for (const chunk of [{ ...base, choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }] },
 			{ ...base, choices: [{ index: 0, delta, finish_reason: null }] },
-			{ ...base, choices: [{ index: 0, delta: {}, finish_reason: answer.tool ? "tool_calls" : "stop" }], usage: { prompt_tokens: 100 + requests.length * 10, completion_tokens: 12, total_tokens: 112 + requests.length * 10 } }]) response.write("data: " + JSON.stringify(chunk) + "\n\n");
+			{ ...base, choices: [{ index: 0, delta: {}, finish_reason: answer.finishReason ?? (answer.tool ? "tool_calls" : "stop") }], ...(answer.usage === null ? {} : { usage: answer.usage ?? { prompt_tokens: 100 + requests.length * 10, completion_tokens: 12, total_tokens: 112 + requests.length * 10 } }) }]) response.write("data: " + JSON.stringify(chunk) + "\n\n");
 		response.end("data: [DONE]\n\n");
 	})().catch(e => { errors.push(String(e)); response.destroy(e); }); });
 	await new Promise(r => server.listen(0, "127.0.0.1", r));

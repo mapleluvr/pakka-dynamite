@@ -29,6 +29,7 @@ import {
 import {
 	blockReadiness,
 	coveredEntryIds,
+	selectAppliedBlocks,
 	type ProjectionBlock,
 	type ProjectionState,
 	type VisibleEntry,
@@ -189,9 +190,44 @@ export function committedBlocks(snapshot: Snapshot): BlockRecord[] {
 	const blocks: BlockRecord[] = [];
 	for (const blockId of snapshot.state.committedBlockIds) {
 		const block = snapshot.state.blocks.get(blockId);
-		if (block) blocks.push(block);
+		if (!block) continue;
+		const readiness = blockReadiness(
+			projectionBlocks([block])[0],
+			snapshot.visibleIds,
+			snapshot.protectedIds,
+			snapshot.boundaryIds,
+			snapshot.visible,
+		);
+		// A source/context edit retires the old block from the active request
+		// without deleting its durable history. Strictly unverifiable records stay
+		// in the fold and continue to fail closed at publication.
+		if (readiness.ready) blocks.push(block);
 	}
 	return blocks.sort((a, b) => a.blockId - b.blockId);
+}
+
+export function appliedCommittedBlocks(snapshot: Snapshot): BlockRecord[] {
+	const committed = committedBlocks(snapshot);
+	const applied = selectAppliedBlocks(
+		projectionBlocks(committed),
+		snapshot.visible,
+		snapshot.visibleIds,
+		snapshot.protectedIds,
+		snapshot.boundaryIds,
+	).applied;
+	const ids = new Set(applied.map((block) => block.blockId));
+	return committed.filter((block) => ids.has(block.blockId));
+}
+
+function activeCandidateBlocks(snapshot: Snapshot): BlockRecord[] {
+	return candidates(snapshot);
+}
+
+export function activeCoverageBlocks(snapshot: Snapshot): BlockRecord[] {
+	const byId = new Map<number, BlockRecord>();
+	for (const block of [...appliedCommittedBlocks(snapshot), ...activeCandidateBlocks(snapshot)])
+		byId.set(block.blockId, block);
+	return [...byId.values()].sort((a, b) => a.blockId - b.blockId);
 }
 
 export function projectionBlocks(
@@ -253,7 +289,10 @@ export function candidates(snapshot: Snapshot): BlockRecord[] {
 			snapshot.boundaryIds,
 			snapshot.visible,
 		);
-		if (!readiness.ready) break;
+		if (!readiness.ready) {
+			if (["content-changed", "missing-source", "boundary-source", "incomplete-tool-pair"].includes(readiness.reason)) continue;
+			break;
+		}
 		result.push(block);
 	}
 	return result;
@@ -261,18 +300,21 @@ export function candidates(snapshot: Snapshot): BlockRecord[] {
 
 export function surveyFor(
 	snapshot: Snapshot,
-	committed: readonly BlockRecord[],
+	_committed: readonly BlockRecord[],
 ): { items: QueueItemState[]; queuedTokens: number } {
 	const available = new Set<number>();
-	for (const block of snapshot.state.blocks.values()) {
+	for (const block of activeCoverageBlocks(snapshot)) {
 		if (block.verified) available.add(block.blockId);
 	}
+	const covered = coveredEntryIds(
+		projectionBlocks(appliedCommittedBlocks(snapshot)),
+	);
 	return surveyQueue({
 		pending: snapshot.state.pending,
 		visibleIds: snapshot.visibleIds,
 		protectedIds: snapshot.protectedIds,
 		boundaryIds: snapshot.boundaryIds,
-		coveredIds: coveredEntryIds(projectionBlocks(committed)),
+		coveredIds: covered,
 		tokensByEntry: snapshot.tokensByEntry,
 		availableBlockIds: available,
 		reducedBlockIds: appliedBlockIds(snapshot),

@@ -113,7 +113,7 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 		createJob(scope) {
 			const fault = storageFaults.get(JSON.stringify([binding.id, scope.sessionId]));
 			if (fault) throw new Error("Artifact storage latched: " + fault);
-			const host = binding.createJob(scope.basis as ContextFrame["basis"], { planId: scope.planId, targetEntryIds: scope.targetEntryIds, contextEntryIds: scope.contextEntryIds, maxCalls: scope.maxAttempts });
+			const host = binding.createJob(scope.basis as ContextFrame["basis"], { planId: scope.planId, targetEntryIds: scope.targetEntryIds, contextEntryIds: scope.contextEntryIds, maxCalls: scope.maxAttempts, requireArtifactReceipt: scope.models.length > 0 });
 			const engine: CompressionJob = { signal: host.signal, check: () => host.check(), async infer(request) {
 				request.options.signal?.throwIfAborted();
 				const abort = () => host.cancel(String(request.options.signal?.reason ?? "Dynamite cancelled"));
@@ -121,8 +121,8 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 				try {
 					const result = await host.infer({ modelKey: request.model.id, systemPrompt: SUMMARY_SYSTEM + "\n\n" + request.instructions, prompt: JSON.stringify(request.messages), maxOutputTokens: request.options.maxTokens, thinkingLevel: request.options.thinkingLevel });
 					const usage = result.usageStatus === "known" && result.usage ? { input: result.usage.input, output: result.usage.output, cacheRead: result.usage.cacheRead, cacheWrite: result.usage.cacheWrite } : undefined;
-					if (result.status !== "completed") throw Object.assign(new Error(result.reason ?? "Auxiliary inference failed"), usage ? { usage } : {});
-					return { text: result.text ?? "", model: request.model, ...(usage ? { usage } : {}) };
+					if (result.status !== "completed") throw Object.assign(new Error(result.reason ?? "Auxiliary inference failed"), { ...(usage ? { usage } : {}), attemptId: result.attemptId });
+					return { text: result.text ?? "", model: request.model, attemptId: result.attemptId, ...(usage ? { usage } : {}) };
 				} finally { request.options.signal?.removeEventListener("abort", abort); }
 			} };
 			jobs.set(engine, host); ownedJobs.add(host); return engine;
@@ -133,7 +133,7 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 			// Optional undefined record fields are absent in JSON, not permissively dropped records.
 			const records = JSON.parse(JSON.stringify(input.records)) as JsonValue[];
 			try {
-				const receipt = binding.artifacts.append(scope, { expectedVersion: Number(input.expectedVersion), records });
+				const receipt = binding.artifacts.append(scope, { expectedVersion: Number(input.expectedVersion), records, ...(input.attemptIds ? { attemptIds: input.attemptIds } : {}) });
 				if (receipt.status === "committed") return { status: "committed", version: String(receipt.version) };
 				const fault = receipt.status === "unknown" ? receipt.reason : "Artifact version conflict";
 				storageFaults.set(input.artifactKey, fault);

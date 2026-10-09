@@ -68,6 +68,7 @@ export type SummaryContext = {
 export type SummaryResult = {
 	text: string;
 	usage?: UsageRecord;
+	attemptId?: string;
 	model: { provider: string; id: string };
 };
 
@@ -78,9 +79,9 @@ export function contentFingerprint(messages: readonly MessageLike[]): string {
 export type Summarizer = (request: SummaryRequest) => Promise<SummaryResult>;
 
 export type CompressionOutcome =
-	| { status: "ok"; run: RunRecord; block: BlockRecord }
-	| { status: "rejected"; run: RunRecord; reason: string }
-	| { status: "failed"; run: RunRecord; error: string };
+	| { status: "ok"; run: RunRecord; block: BlockRecord; attemptId?: string }
+	| { status: "rejected"; run: RunRecord; reason: string; attemptId?: string }
+	| { status: "failed"; run: RunRecord; error: string; attemptId?: string };
 
 /** Shortest summary we accept; below this the model clearly refused or stalled. */
 export const MIN_SUMMARY_CHARS = 80;
@@ -187,8 +188,10 @@ export async function compressWindow(
 		// The failure text is stored on the run: the notification is transient, and a
 		// summary that fails every window is otherwise undiagnosable after the fact.
 		const usage = reportedUsage(error);
+		const attemptId = error && typeof error === "object" && "attemptId" in error && typeof error.attemptId === "string" ? error.attemptId : undefined;
 		return {
 			status: "failed",
+			attemptId,
 			error: message,
 			run: { ...base, usage: usage ?? emptyUsage(), usageStatus: usage ? "reported" : "unknown", outcome: "failed", error: message },
 		};
@@ -203,6 +206,7 @@ export async function compressWindow(
 	if (!verification.ok) {
 		return {
 			status: "rejected",
+			attemptId: result.attemptId,
 			reason: verification.reason,
 			run: {
 				...base,
@@ -217,6 +221,7 @@ export async function compressWindow(
 
 	return {
 		status: "ok",
+		attemptId: result.attemptId,
 		run: { ...base, model, usage, usageStatus, outcome: "accepted", blockId: input.blockId },
 		block: {
 			type: "block",

@@ -43,7 +43,8 @@ copyFileSync(join(hostRoot, "scripts", "consumer-smoke.mjs"), join(consumer, "ho
 run("host-smoke", ["host-smoke.mjs"], consumer);
 // Copy unchanged Dynamite behavior tests; the only rewrite is their import of installed compiled exports.
 mkdirSync(join(consumer, "tests", "helpers"), { recursive: true });
-for (const name of ["pakka.test.mjs", "pakka-boundaries.test.mjs"]) writeFileSync(join(consumer, "tests", name), readFileSync(join(root, "tests", name), "utf8").replaceAll('"../index.ts"', '"@pakka/dynamite"'));
+const integrationTests = readdirSync(join(root, "tests")).filter(name => /^pakka.*\.test\.mjs$/.test(name));
+for (const name of integrationTests) writeFileSync(join(consumer, "tests", name), readFileSync(join(root, "tests", name), "utf8").replaceAll('"../index.ts"', '"@pakka/dynamite"'));
 copyFileSync(join(root, "tests/helpers/pakka-fixture.mjs"), join(consumer, "tests/helpers/pakka-fixture.mjs"));
 const hostTests = readdirSync(join(hostRoot, "packages/agent/test")).filter(name => /\.(ts|mjs)$/.test(name));
 mkdirSync(join(consumer, "host-tests"));
@@ -54,8 +55,8 @@ run("declarations", [join(consumer, "node_modules/typescript/bin/tsc"), "--noEmi
 run("engine-example", ["engine.mjs"], consumer);
 writeFileSync(join(consumer, "import-check.mjs"), 'import assert from "node:assert/strict"; import { createDynamite } from "@pakka/dynamite"; assert.equal(typeof createDynamite, "function"); await assert.rejects(import("@pakka/dynamite/src/pakka-adapter.js"), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" }); await assert.rejects(import("@pakka/agent/dist/pi-adapter.js"), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" });\n');
 run("import-check", ["import-check.mjs"], consumer);
-const integrationOutput = run("integration-tests", ["--experimental-strip-types", "--test", "--test-reporter=tap", "--test-concurrency=1", "--test-timeout=20000", "tests/pakka.test.mjs", "tests/pakka-boundaries.test.mjs"], consumer);
-const hostOutput = run("host-tests", ["--experimental-strip-types", "--test", "--test-reporter=tap", "--test-concurrency=1", ...hostTests.filter(name => name.endsWith(".test.ts")).map(name => "host-tests/" + name)], consumer);
+const integrationOutput = run("integration-tests", ["--experimental-strip-types", "--test", "--test-reporter=tap", "--test-concurrency=1", "--test-timeout=20000", ...integrationTests.map(name => "tests/" + name)], consumer);
+const hostOutput = run("host-tests", ["--experimental-strip-types", "--expose-gc", "--test", "--test-reporter=tap", "--test-concurrency=1", ...hostTests.filter(name => name.endsWith(".test.ts")).map(name => "host-tests/" + name)], consumer);
 function counts(output) { return Object.fromEntries(["tests", "pass", "fail", "skipped", "cancelled"].map(key => { const match = output.match(new RegExp("^# " + key + " (\\d+)$", "m")); assert.ok(match, "Missing test count: " + key); return [key, Number(match[1])]; })); }
 const tree = JSON.parse(run("dependency-tree", [npmCli, "ls", "--all", "--json"], consumer));
 const cohort = ["pi-coding-agent", "pi-ai", "pi-agent-core", "pi-tui", "chord", "pi-codemode", "pi-mcp", "pi-telemetry"].map(name => "@earendil-works/" + name);

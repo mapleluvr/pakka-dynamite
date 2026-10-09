@@ -31,6 +31,8 @@ import {
 	selectTriggerTargets,
 } from "./queue.ts";
 import {
+	activeCoverageBlocks,
+	appliedCommittedBlocks,
 	buildSnapshot,
 	candidates as candidateBlocks,
 	committedBlocks,
@@ -305,7 +307,9 @@ export class DynamiteRuntime {
 		view: HostView,
 	): Promise<QueueResult> {
 		const snapshot = await this.#snapshot(view, this.config(view));
-		const covered = coveredEntryIds(projectionBlocks(committedBlocks(snapshot)));
+		const covered = coveredEntryIds(
+			projectionBlocks(appliedCommittedBlocks(snapshot)),
+		);
 		const accepted: QueueResult["accepted"] = [];
 		const rejected: QueueResult["rejected"] = [];
 
@@ -402,7 +406,7 @@ export class DynamiteRuntime {
 				const windows = selectCompressionWindows({
 					entries: windowEntries,
 					coveredIds: coveredEntryIds(
-						projectionBlocks([...current.state.blocks.values()]),
+						projectionBlocks(activeCoverageBlocks(current)),
 					),
 					protectedIds: current.protectedIds,
 					boundaryIds: current.boundaryIds,
@@ -511,7 +515,7 @@ export class DynamiteRuntime {
 							const records: StoreRecord[] = usable
 								? (outcome.status === "ok" ? [outcome.run, outcome.block] : [outcome.run])
 								: [{ ...outcome.run, atHostEntryId: null, outcome: "superseded" }];
-							await this.#write(completion, records, job);
+							await this.#write(completion, records, job, outcome.attemptId ? [outcome.attemptId] : undefined);
 							if (!usable) return;
 							if (outcome.status === "ok") {
 								this.#blockJobs.set(`${completion.path}:${outcome.block.blockId}`, { job, scope, lifecycle: { ...completion.frame.lifecycle } });
@@ -773,7 +777,7 @@ export class DynamiteRuntime {
 	async info(view: HostView): Promise<string> {
 		const config = this.config(view);
 		const snapshot = await this.#snapshot(view, config);
-		const committed = committedBlocks(snapshot);
+		const committed = appliedCommittedBlocks(snapshot);
 		const ready = candidateBlocks(snapshot);
 		const survey = surveyFor(snapshot, committed);
 		const usage = totalUsage(snapshot.state.runs);
@@ -782,7 +786,7 @@ export class DynamiteRuntime {
 		lines.push(`session ${snapshot.identity.sessionId}`);
 		lines.push(`store ${snapshot.path}`);
 		lines.push(
-			`turns: current ${snapshot.currentTurn} · steps: current ${snapshot.currentStep} · compressed through step ${snapshot.state.cursor?.compressedThroughStep ?? 0} · candidates cover through step ${this.#candidateThroughStep(snapshot, ready)} · compression ${this.#inFlight.has(snapshot.path) ? "in flight" : "idle"}`,
+			`turns: current ${snapshot.currentTurn} · steps: current ${snapshot.currentStep} · compressed through step ${this.#candidateThroughStep(snapshot, committed)} · candidates cover through step ${this.#candidateThroughStep(snapshot, ready)} · compression ${this.#inFlight.has(snapshot.path) ? "in flight" : "idle"}`,
 		);
 		const committedLabel =
 			committed.length > 0
@@ -821,7 +825,7 @@ export class DynamiteRuntime {
 	async status(view: HostView): Promise<DynamiteStatus> {
 		const config = this.config(view);
 		const snapshot = await this.#snapshot(view, config);
-		const committed = committedBlocks(snapshot);
+		const committed = appliedCommittedBlocks(snapshot);
 		const survey = surveyFor(snapshot, committed);
 		const usage = snapshot.frame.usage;
 		const runs = snapshot.state.runs;
@@ -829,7 +833,7 @@ export class DynamiteRuntime {
 		const status: DynamiteStatus = {
 			blocks: {
 				count: committed.length,
-				throughStep: snapshot.state.cursor?.compressedThroughStep ?? 0,
+				throughStep: this.#candidateThroughStep(snapshot, committed),
 			},
 			queue: { count: snapshot.state.pending.length, tokens: survey.queuedTokens },
 			compression: this.#inFlight.has(snapshot.path) ? "in flight" : "idle",
@@ -1034,11 +1038,11 @@ export class DynamiteRuntime {
 		});
 	}
 
-	async #write(snapshot: Snapshot, records: StoreRecord[], job?: CompressionJob): Promise<string> {
+	async #write(snapshot: Snapshot, records: StoreRecord[], job?: CompressionJob, attemptIds?: readonly string[]): Promise<string> {
 		if (this.#shutDown) throw new Error("Dynamite shutdown");
 		if (this.#storageFaults.has(snapshot.path)) throw new Error(this.#storageFaults.get(snapshot.path));
 		try {
-			const receipt = await this.#base.ports.append({ basis: snapshot.frame.basis, artifactKey: snapshot.path, expectedVersion: snapshot.frame.artifacts.version, records, job });
+			const receipt = await this.#base.ports.append({ basis: snapshot.frame.basis, artifactKey: snapshot.path, expectedVersion: snapshot.frame.artifacts.version, records, job, attemptIds });
 			if (receipt.status !== "committed" || !receipt.version || receipt.version === snapshot.frame.artifacts.version)
 				throw new Error(receipt.status === "committed" ? "invalid persistence receipt" : receipt.error);
 			return receipt.version;
@@ -1120,8 +1124,8 @@ export class DynamiteRuntime {
 		snapshot: Snapshot,
 		blocks: readonly BlockRecord[],
 	): number {
-		let through = snapshot.state.cursor?.compressedThroughStep ?? 0;
-		for (const block of blocks) {
+		let through = 0;
+		for (const block of [...appliedCommittedBlocks(snapshot), ...blocks]) {
 			for (const entryId of block.originalBlockIds) {
 				const step = snapshot.stepByEntry.get(entryId);
 				if (step !== undefined && step > through) through = step;

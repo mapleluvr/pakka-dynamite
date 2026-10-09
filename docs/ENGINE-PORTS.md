@@ -80,15 +80,22 @@ The original 255 behavioral cases remain. Window selection, canonical/excluded m
 
 Three old expectations intentionally change: misaligned messages now reject; post-shutdown completion is quarantined rather than stored as an active block; malformed JSONL rejects rather than skipping records. Two hand-written candidate fixtures gained independently computed provenance so their existing flush/trigger assertions stay meaningful. No baseline case is deleted/skipped. Pi UI components/data remain in source and tests but are not built/auto-installed as a Pakka TUI.
 
-## Build And Component Checks
+## Build And Integration Checks
 
 ```text
+# Run from this checkout; the host checkout/tarball is intentionally explicit.
+npm run bootstrap:host -- /path/to/pakka-integration
 npm ci --ignore-scripts --no-audit --no-fund
 npm test
 npm run typecheck
 npm run build
-npm run example
-npm run smoke:package
+npm run test:integration
+npm run smoke:package -- /path/to/pakka-integration
+npm run example:pakka
 ```
 
-Use lane-local dependencies, never a shared symlink. Build emits import-safe `dist/index.js` and declarations without Pi runtime peers or production dependencies. `smoke:package` packs and installs into an isolated temporary consumer, runs the deterministic example and typechecks root declarations without workspace ancestors. It is a component smoke, not the two-package/HTTP product acceptance. Final install/create binding adapter, final README, external two-package wire tests and independent review remain the integrator/parent gate.
+`bootstrap:host` builds and stages the unpublished `@pakka/agent` tarball under ignored `artifacts/dependencies/`; use the explicit host argument even when the package-lock already names that path. If the host bytes change, refresh the lockfile with the named DEV dependency command documented in the root README, then run `npm ci`. A lock integrity mismatch is an installation failure, not something to bypass.
+
+The source checks exercise the engine and adapter in this checkout. `smoke:package` is the shipped integration gate: it packs both private packages, installs them into an isolated external consumer with no workspace links, compiles the public declarations, runs the deterministic example, performs the local HTTP Dynamite matrix including review regressions, runs the host's native/C2 tests against the installed host export, and checks the eight Pi runtime packages at the pinned `1.0.3` versions. Preserve its request, JSONL, journal and ownership-marker evidence from the isolated consumer. Do not use shared symlinked dependencies or a migration-worktree path in a package.
+
+The lower-level `DynamiteRuntime` example remains useful for port-only consumers, but it is not a substitute for the explicit two-package smoke. Any older handoff text that calls verification "component-only" describes the pre-integration state and is historical.

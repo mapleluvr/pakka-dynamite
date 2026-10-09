@@ -65,7 +65,7 @@ export type AppendReceipt =
 	| { status: "failed" | "unknown"; error: string };
 export type RuntimePorts = {
 	/** Atomically revalidate basis/job, check version, physically persist records. */
-	append: (input: { basis: unknown; expectedVersion: string; artifactKey: string; records: readonly StoreRecord[]; job?: CompressionJob }) => AppendReceipt | Promise<AppendReceipt>;
+	append: (input: { basis: unknown; expectedVersion: string; artifactKey: string; records: readonly StoreRecord[]; job?: CompressionJob; attemptIds?: readonly string[] }) => AppendReceipt | Promise<AppendReceipt>;
 	createJob: (scope: CompressionScope) => CompressionJob | Promise<CompressionJob>;
 	/** Optional non-active audit/quarantine. Cannot activate returned data. */
 	audit?: (outcome: CompressionOutcome, scope: CompressionScope, reason: string) => void | Promise<void>;
