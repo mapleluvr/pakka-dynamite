@@ -10,7 +10,7 @@ mkdirSync(artifacts, { recursive: true }); writeFileSync(join(artifacts, "manife
 const env = Object.fromEntries(["PATH", "PATHEXT", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP"].flatMap(key => process.env[key] ? [[key, process.env[key]]] : []));
 Object.assign(env, { HOME: profile, USERPROFILE: profile, PI_CODING_AGENT_DIR: profile, PI_OFFLINE: "1", DO_NOT_TRACK: "1", NO_COLOR: "1", DYNAMITE_TEST_ARTIFACTS: artifacts });
 const args = process.argv.slice(2), integration = args.includes("--integration");
-const tests = readdirSync(join(root, "tests")).filter(file => file.endsWith(".test.mjs") && (!integration || file.startsWith("pakka"))).map(file => "tests/" + file);
-const result = spawnSync(process.execPath, ["--experimental-strip-types", "--disable-warning=ExperimentalWarning", "--test", "--test-concurrency=1", ...args.filter(arg => arg !== "--integration"), ...tests], { cwd: root, env, stdio: "inherit", timeout: 300000 });
+const tests = readdirSync(join(root, "tests")).filter(file => file.endsWith(".test.mjs") && (!integration || file.startsWith("pakka") || file.startsWith("durable"))).map(file => "tests/" + file);
+const result = spawnSync(process.execPath, ["--experimental-strip-types", "--experimental-import-meta-resolve", "--disable-warning=ExperimentalWarning", "--test", "--test-concurrency=1", ...args.filter(arg => arg !== "--integration"), ...tests], { cwd: root, env, stdio: "inherit", timeout: 300000 });
 if (result.error) console.error(result.error);
 process.exitCode = result.status ?? 1;

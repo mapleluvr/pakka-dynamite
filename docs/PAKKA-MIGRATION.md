@@ -1,5 +1,7 @@
 # Pakka Dynamite migration — execution contract
 
+This document records the original Pi-to-Pakka migration, including its historical lane plan. The current Durable/MAS compatibility pairing and changed storage/fixture assumptions are in [DURABLE-COMPATIBILITY.md](DURABLE-COMPATIBILITY.md); those take precedence for `dynamite@0.2.0 × agent@0.5.0`. The safety and algorithm constraints below still apply.
+
 ## Scope
 
 Source: private pi-dynamite 49b09fc1528b451c060983b1d456ea3dc9faee7b. Destination: private mapleluvr/pakka-dynamite, package @pakka/dynamite. Host: sibling Pakka monorepo, @pakka/agent. Pi runtime cohort remains exactly 1.0.3.
@@ -10,7 +12,7 @@ Not this delivery: a new Pakka TUI/CLI/RPC product, automatic import/backfill of
 
 ## Non-negotiable boundaries
 
-- Only the host's internal pi-adapter holds mutable Pi objects/credentials. Public APIs expose frozen data and principal-bound opaque capabilities/closures.
+- Only the host's internal adapter (`durable-adapter.ts` on the current path) holds mutable Pi objects/credentials. Public APIs expose frozen data and principal-bound opaque capabilities/closures.
 - Supported public SDK callback slots may be configured/composed while retaining Pi's installed projection chain. This is callback configuration, not permission to replace methods, access private fields, deep-import internal modules or patch Pi source. A slot must remain installed through reload and be proven at the HTTP boundary.
 - Native compaction remains disabled. Normal Dynamite operations do not append host compaction/context_edit entries; canonical raw history persists.
 - An active projector is governed by the precise real_context.write lease; artifact-only ownership cannot project. Artifact writes are also enforced, not merely named.

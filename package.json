@@ -1,7 +1,7 @@
 {
   "name": "@pakka/dynamite",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Headless Dynamite strategy engine for a governed Pakka host.",
   "type": "module",
   "main": "./dist/index.js",
@@ -12,7 +12,7 @@
       "import": "./dist/index.js"
     }
   },
-  "files": ["dist/**", "docs/ENGINE-PORTS.md", "examples/headless.mjs", "examples/local-pakka.mjs", "README.md"],
+  "files": ["dist/**", "docs/ENGINE-PORTS.md", "docs/DURABLE-COMPATIBILITY.md", "docs/DURABLE-LIBRARY-ACCEPTANCE.md", "integrations/pakka/pairing.json", "examples/headless.mjs", "examples/local-pakka.mjs", "README.md"],
   "scripts": {
     "bootstrap:host": "node scripts/bootstrap-host.mjs",
     "test": "node scripts/test.mjs",
@@ -25,10 +25,10 @@
     "pack:check": "npm pack --dry-run"
   },
   "peerDependencies": {
-    "@pakka/agent": "0.1.0"
+    "@pakka/agent": "0.5.0"
   },
   "devDependencies": {
-    "@pakka/agent": "file:artifacts/dependencies/pakka-agent-0.1.0.tgz",
+    "@pakka/agent": "file:artifacts/dependencies/pakka-agent-0.5.0.tgz",
     "@earendil-works/pi-ai": "1.0.3",
     "@earendil-works/pi-coding-agent": "1.0.3",
     "@earendil-works/pi-tui": "1.0.3",

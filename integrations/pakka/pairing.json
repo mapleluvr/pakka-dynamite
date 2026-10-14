@@ -1,0 +1,24 @@
+{
+  "schema": "pakka-dynamite.pairing.v1",
+  "status": "candidate-product-pending",
+  "host": {
+    "package": "@pakka/agent",
+    "version": "0.5.0",
+    "acceptedCoreCommit": "55ccbae",
+    "tarballSha256": "c5a7e7e1d2c9206baa67c0e0b3cbb479b991582b8e9a64803352d9efd8df3036",
+    "durableVersion": "1.0.3-pakka.1"
+  },
+  "strategy": {
+    "package": "@pakka/dynamite",
+    "version": "0.2.0",
+    "baselineCommit": "5ff775a"
+  },
+  "installedTests": 46,
+  "requiredSuites": [
+    "durable.test.mjs",
+    "durable-managed.test.mjs",
+    "pakka.test.mjs",
+    "pakka-boundaries.test.mjs",
+    "pakka-review.test.mjs"
+  ]
+}

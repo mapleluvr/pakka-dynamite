@@ -34,7 +34,12 @@ function toRuntimeFrame(frame: ContextFrame): RuntimeFrame {
 	const rawMessages = frame.entries.map((entry) => {
 		const raw = entry.raw;
 		let messages: MessageLike[] = [];
-		if (entry.type === "message" && raw.message && typeof raw.message === "object" && !Array.isArray(raw.message)) messages = [structuredClone(raw.message) as MessageLike];
+		// Durable's entry kind and raw data remain intact. Model contributions are
+		// ordered arrays, not a legacy message/custom_message record to rewrite.
+		if (raw.model !== undefined) {
+			if (!Array.isArray(raw.model) || raw.model.some(message => !message || typeof message !== "object" || Array.isArray(message) || typeof message.role !== "string")) throw new Error("Invalid Durable model contribution");
+			messages = structuredClone(raw.model) as MessageLike[];
+		} else if (entry.type === "message" && raw.message && typeof raw.message === "object" && !Array.isArray(raw.message)) messages = [structuredClone(raw.message) as MessageLike];
 		else if (entry.type === "custom_message") messages = [{ role: "custom", content: structuredClone(raw.content) as MessageLike["content"] }];
 		return { entryId: entry.id, messages };
 	});

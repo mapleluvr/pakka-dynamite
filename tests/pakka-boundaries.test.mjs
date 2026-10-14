@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { seedNativeHistory } from "./helpers/durable-seed.mjs";
 import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { createDynamite } from "../index.ts";
@@ -12,26 +12,34 @@ async function next(host, user, key) { await user.submit({ key, text: key }); aw
 test("system and context edits align included/excluded bash without raw renumbering or execution", async () => {
 	const f = await fixture("mixed-history"); let service;
 	try {
-		const initial = await f.start(); await turns(initial, 1); const file = initial.view().sessionFile; await initial.dispose();
-		const manager = SessionManager.open(file), sentinel = join(f.cwd, "executed.txt");
-		const included = manager.appendMessage({ role: "bashExecution", command: `echo DANGEROUS > "${sentinel}"`, output: "INCLUDED-OUTPUT", cancelled: true, truncated: true, fullOutputPath: "OUTPUT-PATH", exitCode: 7, timestamp: 3 });
-		const excluded = manager.appendMessage({ role: "bashExecution", command: "EXCLUDED-COMMAND", output: "EXCLUDED-OUTPUT", cancelled: false, truncated: false, excludeFromContext: true, exitCode: 0, timestamp: 4 });
-		manager.appendMessage({ role: "system", content: "MID-SYSTEM", timestamp: 5 });
-		const edited = manager.appendMessage({ role: "user", content: "RAW-EDITED", timestamp: 6 }); manager.appendContextEdit(edited, { content: "EFFECTIVE-EDITED" });
-		manager.appendMessage({ role: "user", content: "TAIL-ONE", timestamp: 7 }); manager.appendMessage({ role: "user", content: "TAIL-TWO", timestamp: 8 });
-		const originalIncluded = manager.getEntry(included), originalExcluded = manager.getEntry(excluded);
+		const initial = await f.start(); await turns(initial, 1); const file = initial.view().sessionFile, conversationId = initial.view().conversationId; await initial.dispose();
+		const sentinel = join(f.cwd, "executed.txt");
+		const records = await seedNativeHistory(file, conversationId, [
+			// Native Durable model accepts pi-ai Message, not legacy coding-agent
+			// bashExecution. Keep execution metadata in data and its immutable
+			// rendered contribution in model; excluded execution contributes none.
+			{kind: "fixture.included",data: {role: "bashExecution",command: `echo DANGEROUS > "${sentinel}"`,output: "INCLUDED-OUTPUT",cancelled: true,truncated: true,fullOutputPath: "OUTPUT-PATH",exitCode: 7,timestamp: 3},model: [{role: "user",content: `Ran \`echo DANGEROUS > "${sentinel}"\`\nINCLUDED-OUTPUT\nOUTPUT-PATH`,timestamp: 3}]},
+			{kind: "fixture.excluded",data: {role: "bashExecution",command: "EXCLUDED-COMMAND",output: "EXCLUDED-OUTPUT",cancelled: false,truncated: false,excludeFromContext: true,exitCode: 0,timestamp: 4},model: []},
+			{kind: "fixture.system", model: [{role: "system",content: "MID-SYSTEM",timestamp: 5}]},
+			{kind: "fixture.user", model: [{role: "user",content: "RAW-EDITED",timestamp: 6}]},
+			previous => ({kind: "fixture.edit",edits: [{target: previous[3].id,action: "replace",messages: [{role: "user",content: "EFFECTIVE-EDITED",timestamp: 6}]}]}),
+			{kind: "fixture.user",model: [{role: "user",content: "TAIL-ONE",timestamp: 7}]},
+			{kind: "fixture.user",model: [{role: "user",content: "TAIL-TWO",timestamp: 8}]},
+		]);
+		const originalIncluded = records[0], originalExcluded = records[1];
+		const included = String(originalIncluded.id), excluded = String(originalExcluded.id);
 		const host = await f.start({ reopenSessionFile: file }), { binding } = activate(host); service = install(binding);
 		const user = host.connect("mixed-ui", ["input.submit"]); await next(host, user, "NUMBER-MIXED");
-		assert.match(wireText(f.requests.at(-1)), /Ran `\[#3\] echo DANGEROUS/);
+		assert.match(wireText(f.requests.at(-1)), /\[#3\] Ran `echo DANGEROUS/);
 		assert.match(wireText(f.requests.at(-1)), /\[#4\] EFFECTIVE-EDITED/);
 		assert.doesNotMatch(wireText(f.requests.at(-1)), /RAW-EDITED|EXCLUDED-OUTPUT/);
 		const before = await raw(host); await service.reduce("#3,#4"); await service.flush(); assert.equal(await raw(host), before);
 		await next(host, user, "REDUCE-MIXED");
-		assert.match(wireText(f.requests.at(-1)), /Ran `\[#3 omitted\]`/);
+		assert.match(wireText(f.requests.at(-1)), /\[#3 omitted\]/);
 		assert.match(wireText(f.requests.at(-1)), /\[#4 omitted\]/);
 		assert.match(wireText(f.requests.at(-1)), /LEADING-SYSTEM/); assert.match(wireText(f.requests.at(-1)), /MID-SYSTEM/);
 		assert.doesNotMatch(wireText(f.requests.at(-1)), /INCLUDED-OUTPUT|EFFECTIVE-EDITED|OUTPUT-PATH|DANGEROUS/);
-		assert.deepEqual(SessionManager.open(file).getEntry(included), originalIncluded); assert.deepEqual(SessionManager.open(file).getEntry(excluded), originalExcluded);
+		assert.deepEqual(binding.readFrame().entries.find(entry=>entry.id===included).raw, originalIncluded); assert.deepEqual(binding.readFrame().entries.find(entry=>entry.id===excluded).raw, originalExcluded);
 		assert.equal((await raw(host)).startsWith(before), true); await assert.rejects(access(sentinel), /ENOENT/);
 	} finally { service?.dispose(); await f.close(); }
 });
@@ -89,13 +97,38 @@ test("failed windows reopen at their fixed targets and context rather than growi
 test("text reduction preserves repeated native non-text payloads", async () => {
 	const f = await fixture("repeated-payload"); let service;
 	try {
-		const initial = await f.start(); await turns(initial, 1); const file = initial.view().sessionFile; await initial.dispose();
-		const manager = SessionManager.open(file), image = { type: "image", data: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", mimeType: "image/gif" };
-		manager.appendMessage({ role: "user", content: [{ type: "text", text: "REPEATED-RAW" }, image, { ...image }], timestamp: 5 });
-		manager.appendMessage({ role: "user", content: "TAIL-ONE", timestamp: 6 }); manager.appendMessage({ role: "user", content: "TAIL-TWO", timestamp: 7 });
-		const host = await f.start({ reopenSessionFile: file }), { binding } = activate(host); service = install(binding);
+		const initial = await f.start(); await turns(initial, 1); const file = initial.view().sessionFile, conversationId = initial.view().conversationId; await initial.dispose();
+		const image = { type: "image", data: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", mimeType: "image/gif" };
+		const records = await seedNativeHistory(file,conversationId,[
+			{kind: "fixture.image",model: [{role: "user",content: [{type: "text",text: "REPEATED-RAW"},image,{...image}],timestamp: 5}]},
+			{kind: "fixture.user",model: [{role: "user",content: "TAIL-ONE",timestamp: 6}]},
+			{kind: "fixture.user",model: [{role: "user",content: "TAIL-TWO",timestamp: 7}]},
+		]);
+		const host = await f.start({ reopenSessionFile: file }), { binding } = activate(host);
+		const observedPatches = [];
+		// Passive observation of the real public port; the original projector's
+		// plan is returned unchanged for the real native gate and HTTP dispatch.
+		const observedBinding = Object.freeze({ ...binding, installProjector(projector) {
+			return binding.installProjector(async (frame, signal) => {
+				const plan = await projector(frame, signal);
+				if (plan.status === "apply") observedPatches.push(...structuredClone(plan.patches ?? []));
+				return plan;
+			});
+		} });
+		service = install(observedBinding);
 		await service.reduce("#3"); await service.flush(); await next(host, host.connect("image-ui", ["input.submit"]), "IMAGE-NEXT");
-		assert.match(wireText(f.requests.at(-1)), /\[#3 omitted\]/); assert.match(await raw(host), /REPEATED-RAW/);
+		const patch = observedPatches.find(p => p.sourceEntryId === String(records[0].id) && p.messageIndex === 0);
+		assert.ok(patch && Array.isArray(patch.content), "Native image source must have a real text-only render patch");
+		assert.deepEqual(patch.content.filter(p => p.type === "image"), [image, image]);
+		const wire = wireText(f.requests.at(-1));
+		assert.match(wire, /\[#3 omitted\]/);
+		assert.doesNotMatch(wire, /REPEATED-RAW/);
+		// The host's text-only model intentionally downgrades consecutive images
+		// to one placeholder. This is NOT evidence of base64 vision transport.
+		assert.match(wire, /\(image omitted: model does not support images\)/);
+		assert.doesNotMatch(wire, /R0lGOD/);
+		assert.deepEqual(binding.readFrame().entries.find(e => e.id === String(records[0].id)).raw, records[0]);
+		assert.match(await raw(host), /REPEATED-RAW/);
 	} finally { service?.dispose(); await f.close(); }
 });
 

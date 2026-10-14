@@ -1,16 +1,16 @@
 # Pakka Dynamite
 
-Private `@pakka/dynamite@0.1.0`: a headless context strategy for the governed `@pakka/agent@0.1.0` host. It numbers effective history, queues reductions, and substitutes completed summaries in outgoing requests. Canonical session entries remain unchanged. No Pi extension registration or discovery runs from the package root.
+Private `@pakka/dynamite@0.2.0` compatibility candidate: a headless context strategy for the governed `@pakka/agent@0.5.0` Durable host. It numbers effective history, queues reductions, and substitutes completed summaries in outgoing requests. Canonical session entries remain unchanged. No Pi extension registration or discovery runs from the package root.
 
 ## Install From Private Tarballs
 
 Install **both** locally built packages in your application:
 
 ```sh
-npm install --ignore-scripts /path/to/pakka-agent-0.1.0.tgz /path/to/pakka-dynamite-0.1.0.tgz
+npm install --ignore-scripts /path/to/pakka-agent-0.5.0.tgz /path/to/pakka-dynamite-0.2.0.tgz
 ```
 
-The host is an exact peer, not a bundled mutable session or duplicated declaration contract. Bootstrap retains endpoints, credentials, model policies and `Host`; Dynamite receives only a principal-bound `StrategyBinding`.
+The host is an exact peer, not a bundled mutable session or duplicated declaration contract. Bootstrap retains endpoints, credentials, model policies and `Host`; Dynamite receives only a principal-bound `StrategyBinding`. The same service can bind a managed Conversation Host. Install one service per Conversation, never share a binding between members. See [Durable compatibility and acceptance](docs/DURABLE-COMPATIBILITY.md).
 
 ```ts
 import { createDynamite, createDynamiteTool, DEFAULT_STRATEGY_ID } from "@pakka/dynamite";
@@ -48,7 +48,7 @@ Node 24+ and npm are required. Use real lane-local `node_modules`, not a shared 
 
 ```sh
 npm run bootstrap:host -- /path/to/pakka-checkout
-# Or: npm run bootstrap:host -- /path/to/pakka-agent-0.1.0.tgz
+# Or: npm run bootstrap:host -- /path/to/pakka-agent-0.5.0.tgz
 npm ci --ignore-scripts --no-audit --no-fund
 npm test
 npm run typecheck
@@ -58,12 +58,12 @@ npm run smoke:package -- /path/to/pakka-checkout
 npm run example:pakka
 ```
 
-The bootstrap builds/packs a supplied checkout or inspects a supplied tarball, then stages it under ignored `artifacts/dependencies/`. `package-lock.json` pins those exact bytes. When host bytes change, intentionally refresh with `npm install --package-lock-only --ignore-scripts --no-audit --no-fund --save-dev @pakka/agent@file:artifacts/dependencies/pakka-agent-0.1.0.tgz`, review the changed integrity, then run `npm ci`. Plain lock-only install may retain an old hash for the same file path; explicitly reinstalling the named DEV dependency reads the new bytes. A mismatch is an installation failure, not something to bypass. No migration-worktree path is committed.
+The bootstrap uses Pakka's audited `pack:agent` staging for a supplied checkout, or inspects a supplied audited tarball, then stages it under ignored `artifacts/dependencies/`. A direct workspace pack bypassing the guard is rejected because its Durable dependency is a build-only `file:` input. [The fixed pairing](integrations/pakka/pairing.json) pins the accepted M6 host SHA; a different archive is rejected before staged evidence is overwritten. `package-lock.json` independently pins those exact bytes. When intentionally accepting new host bytes, first rebase the pairing with new acceptance evidence while retaining the historical pair, then refresh with `npm install --package-lock-only --ignore-scripts --no-audit --no-fund --save-dev @pakka/agent@file:artifacts/dependencies/pakka-agent-0.5.0.tgz`, review the changed integrity, then run `npm ci`. Plain lock-only install may retain an old hash for the same file path; explicitly reinstalling the named DEV dependency reads the new bytes. A mismatch is an installation failure, not something to bypass. No migration-worktree path is committed.
 
-The package smoke builds both packages, installs both tarballs into a separate temporary consumer with its own dependencies, compiles the real public declarations, runs the local HTTP integration matrix and the host's full native/C2 suite against installed compiled exports, and checks all eight Pi runtime packages are exactly **1.0.3**. It preserves requests, raw JSONL, journals and ownership markers in ignored/temp evidence. Package artifacts, `node_modules` and dev tarballs are never bundled. Valid devDependency metadata remains in the manifest, but consumers need only the exact peer and its normal dependencies.
+The package smoke builds Dynamite and consumes the exact audited host tarball used by development (SHA-256 must match both pairing and staging provenance), installs both into a separate temporary consumer with its own dependencies, compiles real public declarations, and runs the complete local HTTP Dynamite integration matrix against installed compiled exports plus the host's independent cut/artifact/inference smoke. The unchanged core's full acceptance is recorded at Pakka's `docs/MIGRATION-M6-ACCEPTANCE.md`, not duplicated here. Production must contain only Pi AI/Chord/Telemetry **1.0.3** and the bundled **pi-durable 1.0.3-pakka.1**; the old pi-coding-agent oracle and its agent-core/TUI/MCP/Codemode cohort must be absent. It preserves requests, raw JSONL, journals and ownership markers in ignored/temp evidence. Package artifacts, `node_modules` and dev tarballs are never bundled. Valid devDependency metadata remains in the manifest, but consumers need only the exact peer and its normal dependencies.
 
 The pure injected engine remains available as `DynamiteRuntime`; [`docs/ENGINE-PORTS.md`](docs/ENGINE-PORTS.md) and `examples/headless.mjs` describe that lower-level contract. Historical Pi acquisition helpers are test-only, not an installation path.
 
 ## Delivery Limits
 
-This is a reviewed headless integration candidate, not a new TUI/CLI/RPC product. It does not bulk-import legacy Pi/Kappa directories, perform semantic verification, guarantee full durable C2 crash/multi-process admission, support arbitrary Pi extensions/providers, or provide an OS sandbox. Summary quality checks are structural. The host slice supports OpenAI-completions-compatible local providers. Abort is best effort and cannot undo sent calls or billing; fsynced journal/readback evidence is not a complete directory/crash transaction. Parent acceptance and independent review are required before any publication; both packages remain private.
+This is a headless library compatibility candidate with one complete selected adversarial review converged to OK with notes; actual optional product pairing remains pending. It is not a new TUI/CLI/RPC product. [The library acceptance record](docs/DURABLE-LIBRARY-ACCEPTANCE.md) retains both opinions, the remaining classification dissent and gate evidence. It does not bulk-import legacy Pi/Kappa directories, perform semantic verification, add its own cross-Session delivery/recovery, support arbitrary Pi extensions/providers, or provide an OS sandbox. Core MAS persistence and fault boundaries remain those of the exact accepted host. Durable entries retain native kinds and `raw.model[]`; the adapter does not rewrite them to legacy records. Summary quality checks are structural. The host slice supports OpenAI-completions-compatible local providers. Abort is best effort and cannot undo sent calls or billing; fsynced journal/readback evidence is not a complete directory/crash transaction. Parent acceptance and independent review are required before any publication; both packages remain private.

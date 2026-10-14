@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { readFile, readdir, chmod, appendFile, access } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -80,7 +79,11 @@ for (const cap of [64, 128]) test(`default compression cap ${cap} is consumed on
 		service.configure({ autoCompress: false });
 		await next(host, user, "AFTER-SUMMARY");
 		assert.match(wireText(f.requests.at(-1)), /\[Compaction:1\]/);
-		assert.doesNotMatch(wireText(f.requests.at(-1)), /SOURCE-1/);
+		// The first user precedes Durable's positional system checkpoint. The
+		// compressed range is after it; that boundary's partial step stays raw.
+		assert.match(wireText(f.requests.at(-1)), /SOURCE-1/);
+		assert.match(wireText(f.requests.at(-1)), /LEADING-SYSTEM/);
+		assert.doesNotMatch(wireText(f.requests.at(-1)), /SOURCE-2|SOURCE-3/);
 		assert.equal(binding.audit().length, 1);
 		assert.equal(binding.audit()[0].maxOutputTokens, cap);
 		assert.equal(binding.audit()[0].usage.cost, null);
@@ -94,7 +97,8 @@ test("summary reduction omits checked range without resurrecting source", async 
 		service = install(binding, { autoCompress: true }); await service.compress(); await service.flush();
 		service.configure({ autoCompress: false }); await service.reduce("Compaction:1"); await service.flush();
 		await next(host, user, "OMITTED-NEXT");
-		assert.doesNotMatch(wireText(f.requests.at(-1)), /Compaction:1|SOURCE-1|source decisions/);
+		assert.doesNotMatch(wireText(f.requests.at(-1)), /Compaction:1|SOURCE-2|SOURCE-3|source decisions/);
+		assert.match(wireText(f.requests.at(-1)), /SOURCE-1/);
 		assert.match(await raw(host), /SOURCE-1/);
 	} finally { service?.dispose(); await f.close(); }
 });
@@ -109,7 +113,7 @@ test("ordered fallback retains exact target and previous-context framing", async
 		assert.deepEqual(calls.slice(0, 3).map(p => p.model), ["primary-summary", "primary-summary", "fallback-summary"]);
 		assert.equal(wireText(calls[0]), wireText(calls[1])); assert.equal(wireText(calls[1]), wireText(calls[2]));
 		assert.ok(calls[3], JSON.stringify(notices)); assert.match(wireText(calls[3]), /previous-context.*context-only/s);
-		assert.match(wireText(calls[3]), /SOURCE-1/);
+		assert.match(wireText(calls[3]), /MAIN-ANSWER/);assert.doesNotMatch(wireText(calls[3]), /SOURCE-1/);
 		const runs = binding.readFrame().artifacts.records.filter(r => r.type === "run");
 		assert.equal(runs[0].usageStatus, "unknown");
 		assert.deepEqual(runs.slice(0, 3).map(r => r.windowEntryIds), [runs[0].windowEntryIds, runs[0].windowEntryIds, runs[0].windowEntryIds]);
@@ -124,7 +128,7 @@ for (const change of ["edit", "ABA", "reload", "owner", "dispose", "configure", 
 	try {
 		const host = await f.start(); await turns(host); const { owner, binding } = activate(host);
 		service = install(binding, { autoCompress: true, compressionAttemptsPerModel: 2, compressionFallbackModels: ["fallback"], compressionMaxWindowTokens: 1 });
-		const frame = binding.readFrame(), source = frame.projection.find(e => e.messages.some(m => m.role === "user")).sourceEntryId;
+		const frame = binding.readFrame(), source = frame.projection.find(e => e.messages.some(m => m.role === "assistant")).sourceEntryId;
 		const pending = service.compress(); await entered.promise;
 		if (change === "edit") assert.equal((await owner.commit(owner.capture(), { type: "edit", targetId: source, text: "EDITED-SOURCE" })).status, "committed");
 		if (change === "ABA") { const leaf = host.view().leafId; owner.branch(owner.capture(), source); owner.branch(owner.capture(), leaf); }
@@ -164,7 +168,7 @@ test("completed candidate is invalidated by later source edit", async () => {
 	try {
 		const host = await f.start(), user = await turns(host), { owner, binding } = activate(host);
 		service = install(binding, { autoCompress: true }); await service.compress();
-		const target = binding.readFrame().projection.find(e => e.messages.some(m => m.role === "user")).sourceEntryId;
+		const target = binding.readFrame().projection.find(e => e.messages.some(m => m.role === "assistant")).sourceEntryId;
 		await owner.commit(owner.capture(), { type: "edit", targetId: target, text: "NEW-SOURCE" });
 		assert.equal((await service.flush()).ok, false);
 		service.configure({ autoCompress: false }); await next(host, user, "EDIT-NEXT");
