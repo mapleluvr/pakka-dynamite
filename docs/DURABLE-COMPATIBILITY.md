@@ -1,10 +1,10 @@
-# Durable / MAS compatibility candidate
+# Durable / MAS bounded compatibility
 
 ## Fixed target and current state
 
 The original pairing `dynamite@0.1.0` at `5ff775a` with the old host was not compatible with the current Durable frame. Pakka retained its six-case real-install gate: one permission case passed; numbering, reduce, cap-64/cap-128 compression and reopen failed. That historical evidence is not replaced or renamed as a pass.
 
-The new candidate is `@pakka/dynamite@0.2.0` with exactly `@pakka/agent@0.5.0`, after Pakka M6's core acceptance (`55ccbae`, with subsequent documentation-only delivery record). Development and isolated consumers use the same audited host tarball:
+The reviewed library baseline is `@pakka/dynamite@0.2.0` at `45648f5`. Actual product execution then exposed an unreceipted-inference bookkeeping defect; the corrective private artifact is `@pakka/dynamite@0.2.1`, still with exactly `@pakka/agent@0.5.0` after Pakka M6's core acceptance (`55ccbae`, with subsequent documentation-only delivery record). Development and isolated consumers use the same audited host tarball:
 
 ```text
 SHA-256 c5a7e7e1d2c9206baa67c0e0b3cbb479b991582b8e9a64803352d9efd8df3036
@@ -12,7 +12,7 @@ Durable 1.0.3-pakka.1 (bundled by the host)
 Pi AI / Chord / Telemetry 1.0.3
 ```
 
-This file is the compatibility contract, not final product release clearance. The complete selected compatibility review converged to OK with notes, with both opinions and the remaining classification dissent retained; see [the library acceptance record](DURABLE-LIBRARY-ACCEPTANCE.md). Source and installed gates and actual product composition must be recorded before changing Pakka's deferred status. Automatic compression remains false by default. No package is published or made public by this migration.
+This file is the compatibility contract, not final product release clearance. The complete selected compatibility review converged to OK with notes, with both opinions and the remaining classification dissent retained; see [the library acceptance record](DURABLE-LIBRARY-ACCEPTANCE.md). The separate actual product pass also converged to OK with notes; its missing-script identity was corrected before delivery. Pakka's `docs/DYNAMITE-PRODUCT-ACCEPTANCE.md` owns that bounded explicit product decision, including the P1/P2 severity dissent and positive budget-refusal observability limitation. Automatic compression remains false by default. No package is published or made public by this migration.
 
 ## Mapping and ownership
 
@@ -22,6 +22,12 @@ Session storage/provenance ID, Conversation ID and provider-session identity are
 
 The strategy does not manage MAS membership, worker IPC, credentials or storage writers. Unknown storage is not permission to retry inference or restore a projector; a physical managed journal fault is governed by the core Session fault domain. Native steer/follow-up and A2A admissions are not converted to serial prompts.
 
+## Product-driven receipt correction
+
+A governed inference job now advertises `requiresAttemptReceipt` to the host-neutral runtime. If inference supplies no exact attempt ID, the runtime stops that batch before artifact adoption. It does not manufacture an ID, switch to frame authority, append an active failure record without proof, classify the call as effect-free, refund quota or clear the host's unknown state. The original sources remain canonical; the host still controls whether future requests are allowed. A returned failed attempt with an exact ID continues through the existing audit/adoption checks.
+
+The decisive regression is `tests/durable-inference-boundary.test.mjs`: consume the real host policy, create a fresh plan, observe no further auxiliary HTTP, no artifact mutation and a still-usable main Conversation. The old implementation failed with `Artifact adoption requires exact attempt IDs`; the corrective implementation passes without changing the host archive or mature window/reduce/projection algorithms. The corrective source gate is 345/345 and the real installed matrix is 47/47 with 299 loopback requests and zero fixture errors. Product bootstrap verification remains a separate gate, not implied by these counts.
+
 ## Real regression matrix
 
 The authoritative functional goals remain Pakka's `docs/DEFERRED-DYNAMITE-COMPATIBILITY.md` DC-01–DC-12. This checkout exercises the compatibility slice below through the installed host and deterministic loopback providers; pure/legacy oracle tests remain algorithm characterization, not Durable delivery evidence.
@@ -30,16 +36,16 @@ The authoritative functional goals remain Pakka's `docs/DEFERRED-DYNAMITE-COMPAT
 | --- | --- |
 | DC-01 frame mapping | `durable.test.mjs`: untouched native kinds/model arrays, a real head checkpoint, a multi-message entry and original raw provenance |
 | DC-02 numbering | Native and managed tests: same-entry ordinal, independent per-Conversation ordinals, system/head exclusion |
-| DC-03 reduce/flush | Native next payload changes, raw source entries and original storage retained |
-| DC-04 mixed context | `pakka-boundaries.test.mjs`: genuine native model/data split for included/excluded execution metadata, mid-system checkpoint, native effective edit and no sentinel execution |
-| DC-05 native protocol | Real tool requests preserve IDs/names/arguments/results/declarations. The actual public projection plan retains both identical image payloads; raw native entries are unchanged. The core's text-only model then downgrades consecutive images to one pi-ai placeholder on HTTP. This is not base64/vision transport acceptance. |
-| DC-06 compression/cap | Installed main/summary HTTP, exact 64/128 limits, source-bound adoption and later projected summary |
+| DC-03 context boundaries | Native head/positional system checkpoints and effective edits constrain the active range; `pakka-boundaries.test.mjs` seeds genuine native model/data splits for included/excluded execution metadata and verifies no sentinel execution. Product fork/dynamic-child strategy provisioning is not enabled. |
+| DC-04 reduce/flush | Native next payload changes, raw source entries and original storage retained |
+| DC-05 compression/cap | Installed main/summary HTTP, exact 64/128 limits, source-bound adoption and later projected summary |
+| DC-06 native protocol | Real tool requests preserve IDs/names/arguments/results/declarations. The actual public projection plan retains both identical image payloads; raw native entries are unchanged. The core's text-only model then downgrades consecutive images to one pi-ai placeholder on HTTP. This is not base64/vision transport acceptance. |
 | DC-07 source validity | Real in-flight target edit/ABA, later candidate edits and lifecycle changes reject late use; ordinary tail growth succeeds |
 | DC-08 recovery | Closed native reopen and managed reopen preserve record/reference identity with fresh capability objects |
 | DC-09 scope isolation | Managed members use identical principal/strategy names with separate records/projections; foreign basis rejects; A's revocation leaves B's actual request unchanged |
-| DC-10 budgets/permissions | Artifact-only projection denies; one shared strategy+Session call budget cannot be reset by another member or a fresh plan after reopen |
-| DC-11 unknown/failure | Physical artifact faults, malformed records and known conflicts prevent replay; invocation expiry and late results remain fail-closed |
-| DC-12 delivery | `smoke:package`: audited host + real strategy tarballs, compiled public declarations, full integration matrix, no workspace links/root overrides/oracle production dependency. Product bootstrap pairing is a separate remaining gate. |
+| DC-10 unknown/failure | Physical artifact faults, malformed records and known conflicts prevent replay; invocation expiry and late results remain fail-closed; missing inference receipts cannot be laundered into adoption or apparent storage failure |
+| DC-11 budgets/permissions | Artifact-only projection denies; one shared strategy+Session call budget cannot be reset by another member or a fresh plan after reopen |
+| DC-12 delivery | `smoke:package`: audited host + real strategy tarballs, compiled public declarations, full integration matrix, no workspace links/root overrides/oracle production dependency. Actual optional product bootstrap is separately accepted only within Pakka's fixed pairing/support record; library counts alone do not accept it. |
 
 ## Changed historical test assumptions
 
@@ -51,4 +57,4 @@ The authoritative functional goals remain Pakka's `docs/DEFERRED-DYNAMITE-COMPAT
 
 ## Remaining scope
 
-No arbitrary legacy directory import, Pi-native default extension, user-auth discovery, paid model test, TUI/GUI, semantic summary-quality guarantee or OS isolation is introduced. The exact core controls still define provider and worker support. This candidate does not automatically install itself in server/worker profiles; actual optional product installation and its configuration/revocation/reopen gates follow package compatibility acceptance. Do not declare DC-12 or the whole compatibility migration complete from source tests alone.
+No arbitrary legacy directory import, Pi-native default extension, user-auth discovery, paid model test, TUI/GUI, semantic summary-quality guarantee or OS isolation is introduced. The exact core controls still define provider and worker support. This artifact does not automatically install itself in server/worker profiles. The separate approved product selects initial persistent members only; it excludes worker/dynamic-child provisioning and default activation. Do not declare DC-12 or the whole compatibility migration complete from source tests alone.

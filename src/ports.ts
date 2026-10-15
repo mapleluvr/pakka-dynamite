@@ -56,6 +56,8 @@ export type InferenceRequest = {
 };
 /** All authorization/budgets/auth/provider routing stay in this host-owned job. */
 export type CompressionJob = {
+	/** Governed hosts require an exact returned attempt before any outcome adoption. */
+	requiresAttemptReceipt?: boolean;
 	signal: AbortSignal;
 	check: () => void | Promise<void>;
 	infer: (request: InferenceRequest) => Promise<SummaryResult>;

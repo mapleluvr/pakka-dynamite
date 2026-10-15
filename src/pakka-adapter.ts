@@ -119,7 +119,7 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 			const fault = storageFaults.get(JSON.stringify([binding.id, scope.sessionId]));
 			if (fault) throw new Error("Artifact storage latched: " + fault);
 			const host = binding.createJob(scope.basis as ContextFrame["basis"], { planId: scope.planId, targetEntryIds: scope.targetEntryIds, contextEntryIds: scope.contextEntryIds, maxCalls: scope.maxAttempts, requireArtifactReceipt: scope.models.length > 0 });
-			const engine: CompressionJob = { signal: host.signal, check: () => host.check(), async infer(request) {
+			const engine: CompressionJob = { requiresAttemptReceipt: scope.models.length > 0, signal: host.signal, check: () => host.check(), async infer(request) {
 				request.options.signal?.throwIfAborted();
 				const abort = () => host.cancel(String(request.options.signal?.reason ?? "Dynamite cancelled"));
 				request.options.signal?.addEventListener("abort", abort, { once: true });

@@ -511,6 +511,10 @@ export class DynamiteRuntime {
 							await job.check();
 							this.#checkBatch(trigger, config);
 							signal.throwIfAborted();
+							// No receipt is not proof of a denied call or a rollback. Keep all
+							// host reservations/unknown state; never fabricate adoption authority.
+							if (job.requiresAttemptReceipt && !outcome.attemptId)
+								throw new Error("Host inference has no attempt receipt; outcome adoption unavailable");
 							const usable = this.#isCompressionPlanUsable([plan], completion);
 							const records: StoreRecord[] = usable
 								? (outcome.status === "ok" ? [outcome.run, outcome.block] : [outcome.run])

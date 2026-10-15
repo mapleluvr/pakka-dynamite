@@ -1,13 +1,13 @@
 # Pakka Dynamite
 
-Private `@pakka/dynamite@0.2.0` compatibility candidate: a headless context strategy for the governed `@pakka/agent@0.5.0` Durable host. It numbers effective history, queues reductions, and substitutes completed summaries in outgoing requests. Canonical session entries remain unchanged. No Pi extension registration or discovery runs from the package root.
+Private `@pakka/dynamite@0.2.1` compatibility artifact: a headless context strategy for the governed `@pakka/agent@0.5.0` Durable host. It numbers effective history, queues reductions, and substitutes completed summaries in outgoing requests. Canonical session entries remain unchanged. No Pi extension registration or discovery runs from the package root.
 
 ## Install From Private Tarballs
 
 Install **both** locally built packages in your application:
 
 ```sh
-npm install --ignore-scripts /path/to/pakka-agent-0.5.0.tgz /path/to/pakka-dynamite-0.2.0.tgz
+npm install --ignore-scripts /path/to/pakka-agent-0.5.0.tgz /path/to/pakka-dynamite-0.2.1.tgz
 ```
 
 The host is an exact peer, not a bundled mutable session or duplicated declaration contract. Bootstrap retains endpoints, credentials, model policies and `Host`; Dynamite receives only a principal-bound `StrategyBinding`. The same service can bind a managed Conversation Host. Install one service per Conversation, never share a binding between members. See [Durable compatibility and acceptance](docs/DURABLE-COMPATIBILITY.md).
@@ -66,4 +66,4 @@ The pure injected engine remains available as `DynamiteRuntime`; [`docs/ENGINE-P
 
 ## Delivery Limits
 
-This is a headless library compatibility candidate with one complete selected adversarial review converged to OK with notes; actual optional product pairing remains pending. It is not a new TUI/CLI/RPC product. [The library acceptance record](docs/DURABLE-LIBRARY-ACCEPTANCE.md) retains both opinions, the remaining classification dissent and gate evidence. It does not bulk-import legacy Pi/Kappa directories, perform semantic verification, add its own cross-Session delivery/recovery, support arbitrary Pi extensions/providers, or provide an OS sandbox. Core MAS persistence and fault boundaries remain those of the exact accepted host. Durable entries retain native kinds and `raw.model[]`; the adapter does not rewrite them to legacy records. Summary quality checks are structural. The host slice supports OpenAI-completions-compatible local providers. Abort is best effort and cannot undo sent calls or billing; fsynced journal/readback evidence is not a complete directory/crash transaction. Parent acceptance and independent review are required before any publication; both packages remain private.
+This is a headless compatibility artifact. The 0.2.0 library baseline and the corrective 0.2.1 optional product seam each completed the selected adversarial protocol with OK with notes. The product review's missing-script source identity was corrected before delivery; a product-only positive budget-refusal observer remains an explicit evidence limit. Pakka's `docs/DYNAMITE-PRODUCT-ACCEPTANCE.md` and exact `integrations/dynamite/core-m6-pairing.json` own the bounded server@0.5.0 product decision; this library does not activate itself. It is not a new TUI/CLI/RPC product. [The library acceptance record](docs/DURABLE-LIBRARY-ACCEPTANCE.md) retains both opinions, the remaining classification dissent and gate evidence. It does not bulk-import legacy Pi/Kappa directories, perform semantic verification, add its own cross-Session delivery/recovery, support arbitrary Pi extensions/providers, or provide an OS sandbox. Core MAS persistence and fault boundaries remain those of the exact accepted host. Durable entries retain native kinds and `raw.model[]`; the adapter does not rewrite them to legacy records. Summary quality checks are structural. The host slice supports OpenAI-completions-compatible local providers. Abort is best effort and cannot undo sent calls or billing; fsynced journal/readback evidence is not a complete directory/crash transaction. Parent acceptance and independent review are required before any publication; both packages remain private.
