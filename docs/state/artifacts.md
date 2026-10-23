@@ -6,6 +6,10 @@ An explicitly configured compressionFormat: tool performs one governed source-jo
 
 The compressor receives the fixed target and recent raw context with host-assigned source entry IDs. A successful submission has summary (P1), graphs (P2 with P3 annotations), clues (P4), and unresolved items. Exactly one complete declared call supplies the candidate. The host binds plan, target range, fingerprints, content versions, call/attempt identity and persistence authority.
 
+## Host-governed repair session
+
+A conversational compressor repair session retains its fixed source job and prior assistant/tool trajectory. Independent cumulative Tool_Calling_Tolerance and Unresolved_Error_Tolerance counters seal it as soon as either configured value is reached. Tool errors require a complete replacement call; the retained terminal result reports both counts and the last error. The lifecycle conditions are owned by [host session state](../../../pakka/docs/state/compressor-session.md); formation and the pending infrastructure decision are linked from [the repair record](../changes/compressor-repair-session.md).
+
 ## Representation
 
 Each graph contains id, title, nodes, edges and annotations. Nodes contain id, label and sourceEntryIds. Edges contain from, to, label and sourceEntryIds and name existing graph-local nodes. Annotations contain nodeIds, text and sourceEntryIds; an empty nodeIds list addresses the graph as a whole. IDs are unique within their scope. Graphs may be disconnected and the graphs array may be empty.
