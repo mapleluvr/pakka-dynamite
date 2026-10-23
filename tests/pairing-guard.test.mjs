@@ -10,7 +10,7 @@ test("host pairing rejects different valid archive bytes before changing staged 
  const evidence = join(root, "artifacts/durable-migration/pairing-guard");
  mkdirSync(evidence, {recursive: true});
  const dir = mkdtempSync(join(evidence, "probe-"));
- const original = join(root, "artifacts/dependencies/pakka-agent-0.5.0.tgz");
+ const original = join(root, "artifacts/dependencies/pakka-agent-0.5.1.tgz");
  const provenance = join(root, "artifacts/dependencies/provenance.json");
  const before = readFileSync(original), beforeProvenance = readFileSync(provenance);
  assert.deepEqual([...before.subarray(0,2)], [0x1f, 0x8b]);
@@ -28,7 +28,7 @@ test("host pairing rejects different valid archive bytes before changing staged 
   });
   writeFileSync(join(dir,"result.json"), JSON.stringify({status:result.status,error:result.error?.code,stdout:result.stdout,stderr:result.stderr},null,2));
   assert.equal(result.error, undefined); assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /Host tarball differs from the accepted M6 pairing/);
+  assert.match(result.stderr, /Host tarball differs/);
   assert.deepEqual(readFileSync(original), before);
   assert.deepEqual(readFileSync(provenance), beforeProvenance);
  } finally {

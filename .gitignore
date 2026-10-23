@@ -5,6 +5,7 @@ artifacts/
 *.tgz
 .cache/
 coverage/
+docs/.temp/
 *.tsbuildinfo
 
 # Local task prompts explicitly marked not for tracking.

@@ -1,21 +1,22 @@
 {
   "schema": "pakka-dynamite.pairing.v1",
-  "status": "library-accepted-bounded-product",
+  "status": "candidate-tool-output",
   "host": {
     "package": "@pakka/agent",
-    "version": "0.5.0",
-    "acceptedCoreCommit": "55ccbae",
-    "tarballSha256": "c5a7e7e1d2c9206baa67c0e0b3cbb479b991582b8e9a64803352d9efd8df3036",
+    "version": "0.5.1",
+    "sourceBaseline": "9cbd1476e61dcc21c1f121acdaa58ef8e91d8168",
+    "tarballSha256": "a11e6a11a31eae00623747c68603349dc7751c527523390e785eb0b2926c5eed",
     "durableVersion": "1.0.3-pakka.1"
   },
   "strategy": {
     "package": "@pakka/dynamite",
-    "version": "0.2.1",
-    "baselineCommit": "5ff775a"
+    "version": "0.3.0",
+    "baselineCommit": "dcc378a"
   },
-  "installedTests": 47,
+  "installedTests": 56,
   "requiredSuites": [
     "durable.test.mjs",
+    "durable-artifacts.test.mjs",
     "durable-managed.test.mjs",
     "durable-inference-boundary.test.mjs",
     "pakka.test.mjs",

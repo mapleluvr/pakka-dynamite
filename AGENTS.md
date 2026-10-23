@@ -1,5 +1,7 @@
 # Pakka Dynamite
 
+Begin or resume from docs/OVERVIEW.md, relevant docs/state declarations and ignored docs/.temp/active-plan.md when present. State owns current expectations; docs/changes owns formation records and maps the host OpenSpec artifacts; fixed evidence belongs in docs/verification. Preserve the historical compatibility records when adopting a new artifact pair.
+
 Private migration from mapleluvr/pi-dynamite 49b09fc1528b451c060983b1d456ea3dc9faee7b. See docs/PAKKA-MIGRATION.md for the current delivery contract. Old Pi-native entry and documentation are migration inputs, not authority to bypass Pakka.
 
 - Keep the repository and npm package private. Only the parent may push to the verified private origin. No public uploads, npm publication, user credentials or paid model tests.

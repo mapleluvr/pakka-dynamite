@@ -15,6 +15,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { COMPACTION_TOOL_NAME, decodeArtifacts, parseCompactionSubmission, type CompactionArtifacts, type OutputToolCall } from "./artifacts.ts";
 import type { MessageLike } from "./entries.ts";
 import {
 	type BlockRecord,
@@ -25,6 +26,8 @@ import {
 import { type CompressionWindow, windowMessages } from "./window.ts";
 
 export type SummaryRequest = {
+	format?: "text" | "tool";
+	sourceEntries?: { entryId: string; messages: MessageLike[] }[];
 	planId?: string;
 	attemptIndex?: number;
 	/** Raw text to compress. */
@@ -63,10 +66,12 @@ export type SummaryContext = {
 	stepRange: { from: number; to: number };
 	/** Entry ids make a pending context plan restorable after a runtime restart. */
 	entryIds?: string[];
+	sourceEntries?: { entryId: string; messages: MessageLike[] }[];
 };
 
 export type SummaryResult = {
-	text: string;
+	text?: string;
+	toolCall?: OutputToolCall;
 	usage?: UsageRecord;
 	attemptId?: string;
 	model: { provider: string; id: string };
@@ -105,6 +110,7 @@ export function verifySummary(text: string): VerificationResult {
 }
 
 export type CompressInput = {
+	format?: "text" | "tool";
 	targetContentVersions?: readonly string[];
 	contextContentVersions?: readonly string[];
 	planId?: string;
@@ -171,6 +177,8 @@ export async function compressWindow(
 	let result: SummaryResult;
 	try {
 		result = await input.summarizer({
+			format: input.format,
+			sourceEntries: input.window.entries.map(entry => ({ entryId: entry.entryId, messages: entry.messages })),
 			planId: input.planId,
 			attemptIndex: input.attemptIndex,
 			messages,
@@ -202,7 +210,19 @@ export async function compressWindow(
 	const model =
 		result.model?.provider && result.model?.id ? result.model : input.model;
 
-	const verification = verifySummary(result.text);
+	let body = result.text ?? "", artifacts: CompactionArtifacts | undefined;
+	let submissionError: string | undefined;
+	if (input.format === "tool") {
+		try {
+			const call = result.toolCall;
+			if (!call || call.name !== COMPACTION_TOOL_NAME || typeof call.id !== "string" || !call.id.trim() || call.id.length > 256)
+				throw new Error("Expected submit_compaction output tool call");
+			const { summary, ...sidecars } = parseCompactionSubmission(call.arguments, [...input.window.entryIds, ...(input.context?.entryIds ?? [])]);
+			body = summary;
+			artifacts = decodeArtifacts({ schemaVersion: 1, toolCallId: call.id, ...sidecars }, [...input.window.entryIds, ...(input.context?.entryIds ?? [])]);
+		} catch (error) { submissionError = error instanceof Error ? error.message : String(error); }
+	}
+	const verification: VerificationResult = submissionError ? { ok: false, reason: submissionError } : verifySummary(body);
 	if (!verification.ok) {
 		return {
 			status: "rejected",
@@ -230,7 +250,8 @@ export async function compressWindow(
 			atHostEntryId: input.atHostEntryId,
 			blockId: input.blockId,
 			originalBlockIds: input.window.entryIds,
-			text: result.text,
+			text: body,
+			...(artifacts ? { artifacts } : {}),
 			runId,
 			verified: true,
 			sourceFingerprint: contentFingerprint(messages),

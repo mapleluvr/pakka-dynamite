@@ -16,6 +16,7 @@ await runtime.startCompression(view, {
   signal,
 });
 const status = await runtime.status(view);
+const sidecars = await runtime.artifacts(view);
 const description = await runtime.info(view);
 runtime.shutdown();
 ```
@@ -27,6 +28,7 @@ runtime.shutdown();
 - `RuntimePorts.append({ basis, expectedVersion, artifactKey, records, job })` atomically validates authority/version and physical persistence, returning `{ status: "committed", version }`, `failed` or `unknown`. Failed/unknown receipts, exceptions, malformed records and unreadable completion data latch the engine for that namespace. They never authorize inference replay. Artifact versions are strings at this boundary; preserve a one-to-one mapping to the host version.
 - `RuntimePorts.audit(outcome, scope, reason)` is optional non-active quarantine for late results/usage. Failure of audit does not restore authority or create an active block. The host also records its own sent attempts.
 - `config()` returns normalized config; a caller-supplied config function is rechecked between attempts. Changing config stops the old chain. `status()` and `info()` use the same artifact fold and expose unknown usage.
+- `compressionFormat: "tool"` requests one declarative output tool through `InferenceRequest.outputTool` and receives `SummaryResult.toolCall`. The port forwards the host's exact `attemptId` and usage on both success and failure. `artifacts(view)` returns frozen current-branch sidecars and provenance without creating a job; [the artifact contract](state/artifacts.md) owns schema, limits and source status.
 - `createReduceTool({ runtime, view })` is host-neutral. Its `view(ctx)` MUST use the host-issued invocation scope, not capture a fresh unscoped frame after an await. The integrator owns native tool registration and invocation adaptation.
 
 ## Projection Intents
@@ -60,7 +62,7 @@ Against the published Strategy API snapshot:
 - Preserve `ContextFrame.basis` unchanged; map lifecycle from `generation`, `navigationId`, `leaseId`.
 - Map `entries[].raw` (plus IDs/parentage) into `fileEntries`, active projection in order into `contextEntries`, and `ProjectedEntryDTO.fingerprint` into `contentVersion`. On the `agent@0.5.0` Durable path, raw per-entry messages come from the entire ordered `raw.model[]`, not the old `message/custom_message` fields. Keep native kinds, heads, edits, metadata and original IDs unchanged. Empty/display-only entries contribute no messages; a multi-message entry keeps one ordinal. Effective edits must not renumber entries. Protect `system` and head/host-summary checkpoints explicitly.
 - Map a host job using `binding.createJob(scope.basis, { planId, targetEntryIds, contextEntryIds, maxCalls: maxAttempts })`. Forward `check`/`signal`. For recovery, `models: []` denotes adoption only; no inference is requested.
-- Map inference model identity to the allowlisted `modelKey`; instructions to `systemPrompt`; framed messages to the host's supported summary prompt; `options.maxTokens` to `maxOutputTokens`; and thinking/cancellation to supported host APIs. Completed output maps to `{ text, model, usage? }`. Failed/quarantined output throws with returned usage attached when known, preserving unknown spend otherwise. Do not retry a host storage/lifecycle failure as a provider error.
+- Map inference model identity to the allowlisted `modelKey`; instructions to `systemPrompt`; framed messages to the host's supported summary prompt; `options.maxTokens` to `maxOutputTokens`; and thinking/cancellation to supported host APIs. Completed output maps to `{ text?, toolCall?, model, attemptId, usage? }`. Tool mode forwards `outputTool` to the public host and returns its detached call DTO; only one complete `submit_compaction` call is eligible. Failed/quarantined output throws with returned usage attached when known, preserving unknown spend otherwise. Do not retry a host storage/lifecycle failure as a provider error.
 - Map append through the job scope when present, otherwise through the supplied frame basis. A host `conflict` is a failed receipt, never a committed write. Forward exact records without permissive filtering.
 - On reload/navigation/newSession/revocation, call `shutdown()` on the old runtime immediately. On a fresh ready event construct a new runtime and scoped views. Never refresh an old tool invocation/frame/job.
 

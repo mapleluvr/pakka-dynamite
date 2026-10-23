@@ -1,7 +1,7 @@
 {
   "name": "@pakka/dynamite",
   "private": true,
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Headless Dynamite strategy engine for a governed Pakka host.",
   "type": "module",
   "main": "./dist/index.js",
@@ -12,7 +12,18 @@
       "import": "./dist/index.js"
     }
   },
-  "files": ["dist/**", "docs/ENGINE-PORTS.md", "docs/DURABLE-COMPATIBILITY.md", "docs/DURABLE-LIBRARY-ACCEPTANCE.md", "integrations/pakka/pairing.json", "examples/headless.mjs", "examples/local-pakka.mjs", "README.md"],
+  "files": [
+    "dist/**",
+    "docs/ENGINE-PORTS.md",
+    "docs/state/artifacts.md",
+    "docs/DURABLE-COMPATIBILITY.md",
+    "docs/DURABLE-LIBRARY-ACCEPTANCE.md",
+    "integrations/pakka/pairing.json",
+    "integrations/pakka/0.2.1-pairing.json",
+    "examples/headless.mjs",
+    "examples/local-pakka.mjs",
+    "README.md"
+  ],
   "scripts": {
     "bootstrap:host": "node scripts/bootstrap-host.mjs",
     "test": "node scripts/test.mjs",
@@ -25,18 +36,18 @@
     "pack:check": "npm pack --dry-run"
   },
   "peerDependencies": {
-    "@pakka/agent": "0.5.0"
+    "@pakka/agent": "0.5.1"
   },
   "devDependencies": {
-    "@pakka/agent": "file:artifacts/dependencies/pakka-agent-0.5.0.tgz",
-    "@earendil-works/pi-ai": "1.0.3",
-    "@earendil-works/pi-coding-agent": "1.0.3",
-    "@earendil-works/pi-tui": "1.0.3",
-    "@earendil-works/pi-agent-core": "1.0.3",
     "@earendil-works/chord": "1.0.3",
+    "@earendil-works/pi-agent-core": "1.0.3",
+    "@earendil-works/pi-ai": "1.0.3",
     "@earendil-works/pi-codemode": "1.0.3",
+    "@earendil-works/pi-coding-agent": "1.0.3",
     "@earendil-works/pi-mcp": "1.0.3",
     "@earendil-works/pi-telemetry": "1.0.3",
+    "@earendil-works/pi-tui": "1.0.3",
+    "@pakka/agent": "file:artifacts/dependencies/pakka-agent-0.5.1.tgz",
     "@types/node": "26.6.4",
     "typescript": "7.0.2"
   }

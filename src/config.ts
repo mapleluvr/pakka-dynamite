@@ -30,6 +30,8 @@ export type DynamiteConfig = {
 	 * trying the next configured model.
 	 */
 	compressionMaxOutputTokens: number;
+	/** Tool mode submits P1 and source-linked P2/P3/P4 through one output call. */
+	compressionFormat: "text" | "tool";
 	/** P1 guidance handed to the summarizer. */
 	compressionInstructions: string;
 	/**
@@ -82,6 +84,7 @@ export const DEFAULT_CONFIG: DynamiteConfig = {
 	compressionWindowTokens: 20000,
 	compressionMaxWindowTokens: 60000,
 	compressionMaxOutputTokens: 0,
+	compressionFormat: "text",
 	compressionInstructions: DEFAULT_COMPRESSION_INSTRUCTIONS,
 	compressionContextSteps: 4,
 	compressionAttemptsPerModel: 3,
@@ -188,6 +191,9 @@ export function normalizeConfig(raw: unknown): {
 	if (queueThreshold !== undefined) config.queueThresholdTokens = queueThreshold;
 	else if (input.queueThresholdTokens !== undefined)
 		warnings.push("queueThresholdTokens is malformed; using default");
+
+	if (input.compressionFormat === "text" || input.compressionFormat === "tool") config.compressionFormat = input.compressionFormat;
+	else if (input.compressionFormat !== undefined) warnings.push("compressionFormat must be text or tool; using default");
 
 	const autoCompress = readBoolean(input.autoCompress);
 	if (autoCompress !== undefined) config.autoCompress = autoCompress;

@@ -256,7 +256,20 @@ test("failure usage remains unknown unless a provider report exists", async () =
 		assert.equal(result.run.usageStatus, fixture.status); assert.deepEqual(result.run.usage, fixture.usage);
 	}
 });
-test("summary output caps reach the supported inference options alongside section framing", async () => {
+test("tool-mode failed plans restore source-labelled recent context under a new runtime", async () => {
+	const s = setup({ compressionFormat: "tool" });
+	s.ports.createJob = async scope => ({ signal: new AbortController().signal, check() {}, infer: async request => { s.calls.push(request); throw new Error("local provider failure"); } });
+	await s.runtime.startCompression(s.view, { model: summary.model, attemptsPerModel: 1 });
+	const first = s.calls.map(request => request.messages);
+	assert.equal(first.length, 3);
+	s.calls.length = 0;
+	const fresh = new DynamiteRuntime({ config: s.config, ports: s.ports });
+	await fresh.startCompression(s.view, { model: summary.model, attemptsPerModel: 1 });
+	assert.equal(s.calls.length, 3);
+	assert.deepEqual(s.calls.map(request => request.messages), first);
+});
+
+ test("summary output caps reach the supported inference options alongside section framing", async () => {
 	const calls = []; const summarize = makeSummarizer({ model: summary.model, infer: async (request) => { calls.push(request); return summary; } });
 	for (const maxTokens of [64, 128, undefined]) await summarize({ messages: [{ role: "user", content: "target" }], context: { messages: [{ role: "user", content: "previous" }], stepRange: { from: 1, to: 1 } }, stepRange: { from: 2, to: 2 }, instructions: "be dense", anchorEntryId: "e3", maxTokens });
 	assert.deepEqual(calls.map((r) => r.options.maxTokens), [64, 128, undefined]);

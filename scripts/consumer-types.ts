@@ -5,7 +5,8 @@ export function install(binding: StrategyBinding, options: DynamiteOptions): Dyn
 	const service = createDynamite(binding, options);
 	const tool: NonNullable<HostOptions["tools"]>[number] = createDynamiteTool(() => service);
 	void tool;
-	service.configure({ compressionModel: "summary", compressionMaxOutputTokens: 64 });
+	service.configure({ compressionModel: "summary", compressionMaxOutputTokens: 64, compressionFormat: "tool" });
+	void service.artifacts();
 	void service.reduce("#1");
 	void service.flush();
 	void service.status();

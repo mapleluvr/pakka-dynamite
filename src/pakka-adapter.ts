@@ -13,6 +13,8 @@ export type DynamiteService = {
 	reduce(tags: string | readonly TagTarget[]): Promise<QueueResult>;
 	flush(): Promise<FlushResult>;
 	status(): Promise<DynamiteStatus>;
+	/** Current-branch, read-only source-linked artifacts; performs no inference. */
+	artifacts(): ReturnType<DynamiteRuntime["artifacts"]>;
 	info(): Promise<string>;
 	config(): DynamiteConfig;
 	/** Configuration is in-memory operator state; changing it cancels the old batch. */
@@ -124,10 +126,10 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 				const abort = () => host.cancel(String(request.options.signal?.reason ?? "Dynamite cancelled"));
 				request.options.signal?.addEventListener("abort", abort, { once: true });
 				try {
-					const result = await host.infer({ modelKey: request.model.id, systemPrompt: SUMMARY_SYSTEM + "\n\n" + request.instructions, prompt: JSON.stringify(request.messages), maxOutputTokens: request.options.maxTokens, thinkingLevel: request.options.thinkingLevel });
+					const result = await host.infer({ modelKey: request.model.id, systemPrompt: SUMMARY_SYSTEM + "\n\n" + request.instructions, prompt: JSON.stringify(request.messages), maxOutputTokens: request.options.maxTokens, thinkingLevel: request.options.thinkingLevel, ...(request.outputTool ? { outputTool: request.outputTool as Parameters<SourceJob["infer"]>[0]["outputTool"] } : {}) });
 					const usage = result.usageStatus === "known" && result.usage ? { input: result.usage.input, output: result.usage.output, cacheRead: result.usage.cacheRead, cacheWrite: result.usage.cacheWrite } : undefined;
 					if (result.status !== "completed") throw Object.assign(new Error(result.reason ?? "Auxiliary inference failed"), { ...(usage ? { usage } : {}), attemptId: result.attemptId });
-					return { text: result.text ?? "", model: request.model, attemptId: result.attemptId, ...(usage ? { usage } : {}) };
+					return { text: result.text ?? "", ...(result.toolCall ? { toolCall: structuredClone(result.toolCall) } : {}), model: request.model, attemptId: result.attemptId, ...(usage ? { usage } : {}) };
 				} finally { request.options.signal?.removeEventListener("abort", abort); }
 			} };
 			jobs.set(engine, host); ownedJobs.add(host); return engine;
@@ -198,7 +200,7 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 	});
 	const service: DynamiteService = Object.freeze({
 		async reduce(tags: string | readonly TagTarget[]) { const active = current().runtime; const targets = typeof tags === "string" ? parseTags(tags).targets : tags; if (!targets.length) throw new Error("No usable reduce tags"); return active.reduce(targets, "user", view()); },
-		async flush() { return current().runtime.flush(view()); }, async status() { return current().runtime.status(view()); }, async info() { return current().runtime.info(view()); },
+		async flush() { return current().runtime.flush(view()); }, async status() { return current().runtime.status(view()); }, async artifacts() { return current().runtime.artifacts(view()); }, async info() { return current().runtime.info(view()); },
 		config() { current(); return structuredClone(config); },
 		configure(patch: Partial<DynamiteConfig>) { current(); stop(); config = structuredClone(normalizeConfig({ ...config, ...structuredClone(patch) }).config); runtime = makeRuntime(); return structuredClone(config); },
 		async compress() { const active = current(); return start(active.runtime, active.frame); },

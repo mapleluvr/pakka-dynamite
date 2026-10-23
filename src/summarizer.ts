@@ -1,4 +1,5 @@
 /** Host-free section framing and inference-option plumbing. */
+import { COMPACTION_INSTRUCTIONS, compactionOutputTool } from "./artifacts.ts";
 import type { MessageLike } from "./entries.ts";
 import type { SummaryRequest, Summarizer } from "./compressor.ts";
 import type { CompressionThinkingLevel } from "./config.ts";
@@ -21,13 +22,19 @@ export function summarizationMessages(request: SummaryRequest): MessageLike[] {
 	const messages: MessageLike[] = [];
 	if (request.context && request.context.messages.length > 0) {
 		messages.push(sectionTag(`<${PREVIOUS_CONTEXT_TAG}${stepAttribute(request.context.stepRange)} role="context-only">`));
-		messages.push(...request.context.messages);
+		messages.push(...sourceMessages(request.context.messages, request.context.sourceEntries, request.format));
 		messages.push(sectionTag(`</${PREVIOUS_CONTEXT_TAG}>`));
 	}
 	messages.push(sectionTag(`<${COMPRESSION_TARGET_TAG}${stepAttribute(request.stepRange)}>`));
-	messages.push(...request.messages);
+	messages.push(...sourceMessages(request.messages, request.sourceEntries, request.format));
 	messages.push(sectionTag(`</${COMPRESSION_TARGET_TAG}>`));
 	return messages;
+}
+function sourceMessages(messages: MessageLike[], entries: SummaryRequest["sourceEntries"], format: SummaryRequest["format"]): MessageLike[] {
+	if (format !== "tool") return messages;
+	if (!entries) throw new Error("Tool compression requires source entry framing");
+	// JSON envelopes keep embedded source text from changing the framing.
+	return entries.map(entry => sectionTag(JSON.stringify({ sourceEntryId: entry.entryId, messages: entry.messages })));
 }
 export type SummarizerDeps = {
 	model: ModelIdentity;
@@ -38,7 +45,8 @@ export function makeSummarizer(deps: SummarizerDeps): Summarizer {
 	return async (request) => deps.infer({
 		model: { ...deps.model },
 		messages: structuredClone(summarizationMessages(request)),
-		instructions: request.instructions ? `${request.instructions}\n\n${PROMPT_LAYOUT_NOTE}` : PROMPT_LAYOUT_NOTE,
+		instructions: [request.instructions, PROMPT_LAYOUT_NOTE, ...(request.format === "tool" ? [COMPACTION_INSTRUCTIONS] : [])].filter(Boolean).join("\n\n"),
+		...(request.format === "tool" ? { outputTool: compactionOutputTool() } : {}),
 		planId: request.planId,
 		attemptIndex: request.attemptIndex,
 		options: { maxTokens: request.maxTokens || undefined, thinkingLevel: deps.thinkingLevel, signal: request.signal },

@@ -32,12 +32,12 @@ const hostManifest = JSON.parse(readFileSync(join(hostRoot,"packages/agent/packa
 assert.equal(hostManifest.name,"@pakka/agent"); assert.equal(hostManifest.version,expected.peerDependencies["@pakka/agent"]);
 if (lstatSync(join(hostRoot, "node_modules")).isSymbolicLink()) throw new Error("Host node_modules must be lane-local");
 // Reuse the audited, bootstrapped artifact, not a workspace pack bypassing
-// Pakka's prepack guard. This is the same M6 delivery used by source tests.
-const hostTar = join(root,"artifacts/dependencies","pakka-agent-0.5.0.tgz");
+// Pakka's prepack guard. Source tests consume this same pinned host archive.
+const hostTar = join(root,"artifacts/dependencies","pakka-agent-0.5.1.tgz");
 const provenance = JSON.parse(readFileSync(join(root,"artifacts/dependencies/provenance.json"),"utf8"));
 const digest = path => createHash("sha256").update(readFileSync(path)).digest("hex");
 assert.equal(digest(hostTar),provenance.sha256,"Host differs from pinned development tarball");
-assert.equal(digest(hostTar),pairing.host.tarballSha256,"Host differs from accepted core pairing");
+assert.equal(digest(hostTar),pairing.host.tarballSha256,"Host differs from pinned development pairing");
 const inspect = spawnSync("tar",["-xOf",basename(hostTar),"package/package.json"],{cwd:dirname(hostTar),env,encoding:"utf8"});
 assert.equal(inspect.status,0);const packedHost=JSON.parse(inspect.stdout);
 assert.equal(packedHost.version,hostManifest.version);assert.equal(packedHost.dependencies["@earendil-works/pi-durable"],"1.0.3-pakka.1");
@@ -53,7 +53,7 @@ run("install", [npmCli, "install", "--ignore-scripts", "--no-audit", "--no-fund"
 const installed = JSON.parse(readFileSync(join(consumer, "node_modules/@pakka/dynamite/package.json"), "utf8"));
 assert.equal(installed.private, true); assert.equal(installed.pi, undefined); assert.equal(installed.version,expected.version);
 assert.deepEqual(installed.peerDependencies,expected.peerDependencies); assert.equal(installed.dependencies, undefined);
-assert.equal(installed.devDependencies["@pakka/agent"],"file:artifacts/dependencies/pakka-agent-0.5.0.tgz");
+assert.equal(installed.devDependencies["@pakka/agent"],"file:artifacts/dependencies/pakka-agent-0.5.1.tgz");
 assert.equal(installed.exports["."].import, "./dist/index.js"); assert.equal(installed.exports["."].types, "./dist/index.d.ts");
 assert.equal(existsSync(join(consumer, "node_modules/@pakka/dynamite/artifacts")), false);
 for (const name of ["@pakka/agent", "@pakka/dynamite"]) { const path = join(consumer, "node_modules", name); assert.equal(lstatSync(path).isSymbolicLink(), false); assert.equal(realpathSync(path), path); }

@@ -9,7 +9,7 @@ This record accepts the **library compatibility slice**, not the still-pending o
 - Core implementation acceptance: Pakka `55ccbae`, documentation correction `4f4b1ad`.
 - Host archive SHA-256: `c5a7e7e1d2c9206baa67c0e0b3cbb479b991582b8e9a64803352d9efd8df3036`.
 - Production cohort: Pi AI / Chord / Telemetry `1.0.3`, host-bundled Durable `1.0.3-pakka.1`. No coding-agent oracle in the installed production graph.
-- Fixed cross-repository pairing: [`integrations/pakka/pairing.json`](../integrations/pakka/pairing.json).
+- Fixed cross-repository pairing: [`integrations/pakka/0.2.1-pairing.json`](../integrations/pakka/0.2.1-pairing.json).
 
 The production delta is the ordered native `raw.model[]` mapping and version only. Native kinds, provenance, storage, ownership and mature compression/reduction algorithms are not rewritten. Legacy acquisition remains test-only.
 

@@ -105,6 +105,13 @@ export type CompressionStarter = (
 ) => CompressionTrigger | undefined;
 
 export type FlushResult = { ok: boolean; message: string };
+export type ArtifactView = Readonly<{
+	blockId: number; runId: string; sourceEntryIds: readonly string[]; contextEntryIds: readonly string[];
+	sourceContentVersions: readonly string[]; contextContentVersions: readonly string[];
+	sourceFingerprint?: string; contextFingerprint?: string;
+	sourceStatus: "current" | "stale";
+	artifacts: import("./artifacts.ts").CompactionArtifacts;
+}>;
 
 /**
  * Structured runtime state behind the `/dynamite` Status category. Formatting
@@ -485,6 +492,7 @@ export class DynamiteRuntime {
 						const signal = AbortSignal.any([this.#stop.signal, job.signal, AbortSignal.timeout(COMPRESSION_TIMEOUT_MS), ...(trigger.signal ? [trigger.signal] : [])]);
 						signal.throwIfAborted();
 						const outcome = await compressWindow({
+							format: config.compressionFormat,
 							planId: scope.planId,
 							attemptIndex: ++attemptIndex,
 							targetContentVersions: scope.targetContentVersions,
@@ -699,6 +707,7 @@ export class DynamiteRuntime {
 			messages,
 			stepRange: { from: stepOf(first), to: stepOf(last) },
 			entryIds: selection.entries.map((entry) => entry.entryId),
+			sourceEntries: selection.entries.map(entry => ({ entryId: entry.entryId, messages: entry.messages })),
 		};
 	}
 
@@ -866,6 +875,26 @@ export class DynamiteRuntime {
 		return status;
 	}
 
+	/** Read existing sidecars only; no job is minted and no provider is called. */
+	async artifacts(view: HostView): Promise<readonly ArtifactView[]> {
+		const snapshot = await this.#snapshot(view, this.config(view));
+		const matches = (ids: readonly string[], versions: readonly string[] | undefined, fingerprint: string | undefined) => {
+			const entries = ids.map(id => snapshot.visible.find(entry => entry.entryId === id));
+			return !!versions && versions.length === ids.length && entries.every((entry, index) => entry && entry.contentVersion === versions[index]) &&
+				(ids.length === 0 || !!fingerprint && contentFingerprint(entries.flatMap(entry => entry!.messages)) === fingerprint);
+		};
+		const result: ArtifactView[] = [...snapshot.state.blocks.values()].filter(block => block.artifacts).map(block => ({
+			blockId: block.blockId, runId: block.runId, sourceEntryIds: [...block.originalBlockIds], contextEntryIds: [...(block.contextEntryIds ?? [])],
+			sourceContentVersions: [...(block.sourceContentVersions ?? [])], contextContentVersions: [...(block.contextContentVersions ?? [])],
+			sourceFingerprint: block.sourceFingerprint, contextFingerprint: block.contextFingerprint,
+			sourceStatus: matches(block.originalBlockIds, block.sourceContentVersions, block.sourceFingerprint) && matches(block.contextEntryIds ?? [], block.contextContentVersions, block.contextFingerprint) ? "current" : "stale",
+			artifacts: structuredClone(block.artifacts!),
+		}));
+		const freeze = (value: unknown): void => { if (!value || typeof value !== "object") return; for (const child of Object.values(value)) freeze(child); Object.freeze(value); };
+		freeze(result);
+		return result;
+	}
+
 	/** Highest step a ready candidate would cover (0 when none). */
 	#candidateThroughStep(
 		snapshot: Snapshot,
@@ -994,6 +1023,7 @@ export class DynamiteRuntime {
 						to: contextEntries[contextEntries.length - 1].ordinal ?? 0,
 					},
 					entryIds: [...run.contextEntryIds],
+					sourceEntries: contextEntries.map(entry => ({ entryId: entry.entryId, messages: entry.messages })),
 				};
 			}
 

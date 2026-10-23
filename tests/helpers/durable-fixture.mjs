@@ -14,7 +14,7 @@ export const wireText = (payload) =>
 		)
 		.join("\n");
 
-export async function fixture(name) {
+export async function fixture(name, respond) {
 	// The driver supplies an isolated, ignored evidence directory; no user profile.
 	const evidenceRoot = process.env.DYNAMITE_TEST_ARTIFACTS ?? join(import.meta.dirname, "../../artifacts/durable-migration/evidence");
 	await mkdir(evidenceRoot, { recursive: true });
@@ -38,6 +38,7 @@ export async function fixture(name) {
 				return;
 			}
 			requests.push(payload);
+			const answer = await respond?.(payload, requests.length) ?? { text: payload.model === "summary-local" ? SUMMARY : "MAIN-ANSWER" };
 			const base = {
 				id: "local-" + requests.length,
 				object: "chat.completion.chunk",
@@ -53,7 +54,7 @@ export async function fixture(name) {
 							index: 0,
 							delta: {
 								role: "assistant",
-								content: payload.model === "summary-local" ? SUMMARY : "MAIN-ANSWER",
+								...(answer.tools ? { tool_calls: answer.tools.map((tool, index) => ({ index, id: tool.id, type: "function", function: { name: tool.name, arguments: JSON.stringify(tool.arguments) } })) } : { content: answer.text }),
 							},
 							finish_reason: null,
 						},
@@ -61,7 +62,7 @@ export async function fixture(name) {
 				},
 				{
 					...base,
-					choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+					choices: [{ index: 0, delta: {}, finish_reason: answer.finishReason ?? (answer.tools ? "tool_calls" : "stop") }],
 					usage: {
 						prompt_tokens: 100 + requests.length * 10,
 						completion_tokens: 12,

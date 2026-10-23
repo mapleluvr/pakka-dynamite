@@ -52,6 +52,7 @@ export type InferenceRequest = {
 	instructions: string;
 	planId?: string;
 	attemptIndex?: number;
+	outputTool?: { name: string; description: string; parameters: Record<string, unknown> };
 	options: { maxTokens?: number; thinkingLevel?: CompressionThinkingLevel; signal?: AbortSignal };
 };
 /** All authorization/budgets/auth/provider routing stay in this host-owned job. */

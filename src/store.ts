@@ -7,6 +7,8 @@
  * ancestor path, preserving branch semantics without a second session tree.
  */
 
+import { decodeArtifacts, type CompactionArtifacts } from "./artifacts.ts";
+
 export const DYNAMITE_DIR_NAME = "dynamite";
 export const DYNAMITE_SESSIONS_DIR_NAME = "sessions";
 export const STORE_SCHEMA_VERSION = 1;
@@ -74,6 +76,8 @@ export type BlockRecord = {
 	text: string;
 	runId: string;
 	verified: boolean;
+	/** Source-linked P2/P3/P4; persisted atomically with P1 and its run. */
+	artifacts?: CompactionArtifacts;
 	/** SHA-256 of effective target/context messages for later application. */
 	sourceFingerprint?: string;
 	sourceContentVersions?: string[];
@@ -352,6 +356,7 @@ function parseBlock(raw: Record<string, unknown>): BlockRecord | undefined {
 		text,
 		runId,
 		verified: raw.verified === true,
+		...(raw.artifacts !== undefined ? { artifacts: decodeArtifacts(raw.artifacts, [...originals, ...(asStringArray(raw.contextEntryIds) ?? [])]) } : {}),
 		...(raw.sourceFingerprint !== undefined ? { sourceFingerprint: asString(raw.sourceFingerprint) } : {}),
 		...(raw.sourceContentVersions !== undefined ? { sourceContentVersions: asStringArray(raw.sourceContentVersions) } : {}),
 		...(raw.contextContentVersions !== undefined ? { contextContentVersions: asStringArray(raw.contextContentVersions) } : {}),
@@ -446,6 +451,10 @@ export function decodeRecord(value: unknown): StoreRecord | undefined {
 	const raw = fields(value);
 	if (!raw) return undefined;
 	if (!validRecordFields(raw)) return undefined;
+	if (raw.type === "block" && raw.artifacts !== undefined) {
+		try { decodeArtifacts(raw.artifacts, [...raw.originalBlockIds as string[], ...(raw.contextEntryIds as string[] | undefined ?? [])]); }
+		catch { return undefined; }
+	}
 	switch (raw.type) {
 		case "dynamite-header":
 			return parseHeader(raw);
