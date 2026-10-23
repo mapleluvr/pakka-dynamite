@@ -8,7 +8,7 @@ The compressor receives the fixed target and recent raw context with host-assign
 
 ## Host-governed repair session
 
-A conversational compressor repair session retains its fixed source job and prior assistant/tool trajectory. Independent cumulative Tool_Calling_Tolerance and Unresolved_Error_Tolerance counters seal it as soon as either configured value is reached. Tool errors require a complete replacement call; the retained terminal result reports both counts and the last error. The lifecycle conditions are owned by [host session state](../../../pakka/docs/state/compressor-session.md); formation and the pending infrastructure decision are linked from [the repair record](../changes/compressor-repair-session.md).
+A conversational compressor repair session retains its fixed source job and prior assistant/tool trajectory. Independent cumulative Tool_Calling_Tolerance and Unresolved_Error_Tolerance counters seal it as soon as either configured value is reached. Tool errors require a complete replacement call; the retained terminal result reports both counts and the last error. The lifecycle conditions are owned by [host session state](../../../pakka/docs/state/compressor-session.md); formation and unfinished host integration are linked from [the repair record](../changes/compressor-repair-session.md). The operator-selected 1.4.0 assessment recommends native hooks/inbox/scheduling; the [version-scoped evidence](../../../pakka/docs/verification/COMPRESSOR-SESSION-1.4-FEASIBILITY.md) is not a production implementation or dependency promotion.
 
 ## Representation
 
