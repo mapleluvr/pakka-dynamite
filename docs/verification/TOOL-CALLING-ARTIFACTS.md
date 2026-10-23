@@ -32,6 +32,8 @@ An initial host regression invocation omitted the retention test's required `--e
 
 This evidence establishes structural submission, source provenance, persistence, frozen retrieval and failure behavior. It does not establish semantic accuracy of the local graph or summary. The optional independent P1 verifier retains its existing port; graph merge/navigation and additional evidence reads remain separate research subjects.
 
+A subsequent [compressor retry inspection](COMPRESSOR-RETRY-BEHAVIOR.md) measured that malformed/prose/foreign-source output retries with identical initial messages and no previous assistant/tool-error feedback. It documents the proposed continuing repair trajectory without adopting or implementing it.
+
 ## Independent review
 
 The first selected workflow failed before B could launch because its default model was absent from the registry. Retry `8c5551f6-5ed6-4ddf-ae36-d31737b40cce` used the unchanged selected workflow and registered B `Mapleluv-Main/deepseek-v4-flash:high`; A completed, but B failed before its opinion with HTTP 400 `MissingSessionID` / missing `x-opencode-session`. Both attempts' original reports and receipts, plus the parent's A-1 disposition, are preserved in [Pakka's partial-review record](../../../pakka/docs/verification/evidence/auxiliary-tool-output/review-partial/r2/parent-disposition.md). No final independent second opinion, dispute exchange or passing dual-review verdict is claimed.
