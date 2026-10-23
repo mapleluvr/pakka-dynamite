@@ -131,6 +131,35 @@ test("native Compresser completed sidecars reopen without replay or re-adoption"
 });
 
 
+test("native shared sealing does not disclose another business Session's candidate through status or audit", async () => {
+ const secret = "SOURCE_A_PRIVATE_SUMMARY", entered = defer(), release = defer();
+ const first = await fixture("privacy-owner", p => {
+  if (p.model !== "summary-local") return { text: "MAIN" };
+  const result = good(p); result.tools[0].arguments.summary = secret + "\n" + SUMMARY;
+  delete result.tools[0].arguments.clues; return result;
+ });
+ const second = await fixture("privacy-observer", async p => {
+  if (p.model !== "summary-local") return { text: "MAIN" };
+  const result = good(p); entered.resolve(); await release.promise; return result;
+ });
+ let c, pending;
+ try {
+  c = await container(first, 1, 4);
+  await seed(await start(first, c)); await seed(await start(second, c));
+  const owner = setup(first), observer = setup(second);
+  pending = observer.service.compress(); await entered.promise;
+  await owner.service.compress();
+  const state = await c.snapshot(); assert.equal(state.status, "sealed"); assert.match(state.lastError.reason, new RegExp(secret));
+  release.resolve(); await pending;
+  const visible = { status: await observer.service.status(), audit: observer.binding.audit(), records: observer.binding.readFrame().artifacts.records };
+  assert.doesNotMatch(JSON.stringify(visible), new RegExp(secret), "source-scoped status, failed run and audit must not contain a sibling's raw diagnostic");
+  assert.equal((await observer.service.artifacts()).length, 0);
+  assert.equal(second.requests.filter(p => p.model === "summary-local").length, 1);
+  await writeFile(join(first.root, "privacy-observation.json"), JSON.stringify({ state, visible }, null, 2));
+ } finally { release.resolve(); await pending?.catch(() => {}); await first.close(); await second.close(); await c?.close(); }
+});
+
+
 test("native Compresser source revocation refuses late candidates without another request", async () => {
  const entered = defer(), release = defer(); let n = 0;
  const f = await fixture("revoke", async p => { if (p.model !== "summary-local") return { text: "MAIN" }; n++; const result = good(p); entered.resolve(); await release.promise; return result; });

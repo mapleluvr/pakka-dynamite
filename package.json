@@ -21,6 +21,7 @@
     "integrations/pakka/pairing.json",
     "integrations/pakka/0.2.1-pairing.json",
     "integrations/pakka/0.3.0-pairing.json",
+    "integrations/pakka/0.4.0-initial-trial-pairing.json",
     "examples/headless.mjs",
     "examples/local-pakka.mjs",
     "README.md"

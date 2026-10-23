@@ -1,19 +1,19 @@
 {
   "schema": "pakka-dynamite.pairing.v1",
-  "status": "candidate-native-compresser-trial",
+  "status": "candidate-native-compresser-trial-r2-isolation",
   "host": {
     "package": "@pakka/agent",
     "version": "0.6.0",
-    "sourceBaseline": "88a693cea1c4e18440e365d8a5bb5b2fac173788",
-    "tarballSha256": "f502ce87579a05dff90b744a5183e0e3bb235e736c79206c73380852f7c4ab65",
+    "sourceBaseline": "bdc3ab7971a9094079aa1c0425bf23ce6c9ae4ad",
+    "tarballSha256": "575ec96324ab29542f855c402ee0091f5c27df2aa190c29e8b73dde66024600a",
     "durableVersion": "1.4.0-pakka.1"
   },
   "strategy": {
     "package": "@pakka/dynamite",
     "version": "0.4.0",
-    "baselineCommit": "6da541f6d7b63cf5c16871dd71754d534cb567d6"
+    "baselineCommit": "ed0ea874b5673dbf61fc84930c773e07a07b04e4"
   },
-  "installedTests": 64,
+  "installedTests": 65,
   "requiredSuites": [
     "durable.test.mjs",
     "durable-artifacts.test.mjs",

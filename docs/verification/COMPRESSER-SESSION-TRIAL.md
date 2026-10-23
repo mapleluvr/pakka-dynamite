@@ -1,5 +1,7 @@
 # Native Compresser 0.4.0 trial
 
+**Historical initial snapshot:** use the [source-isolation correction](COMPRESSER-SESSION-TRIAL-ISOLATION.md) for the replacement archive and final delivery. The original functional results do not cover the subsequently reproduced shared-diagnostic disclosure.
+
 ## Fixed pair and execution
 
 Private @pakka/dynamite 0.4.0 with exact peer @pakka/agent 0.6.0, on host-bundled pi-durable 1.4.0-pakka.1.
@@ -12,7 +14,7 @@ Private @pakka/dynamite 0.4.0 with exact peer @pakka/agent 0.6.0, on host-bundle
 
 The Pi cohort is AI/Chord/Telemetry 1.4.0 plus Durable's required pi-codemode 1.4.0; coding-agent, agent-core, TUI and MCP are absent. Test profiles and providers are isolated and synthetic. No user credential, paid model or adversarial review was used.
 
-[Pairing](../../integrations/pakka/pairing.json), [archive identity](evidence/compresser-session-trial/archive-identity.json) and [source manifest](evidence/compresser-session-trial/source-manifest.json) bind the result. [Complete host record and retained raw evidence](../../../pakka/docs/verification/COMPRESSER-SESSION-TRIAL.md) own the coordinated 1.4 migration, 595 passing host tests / 2 existing Windows skips, installed core/product regression and actual interrupted-process case. Historical [0.3.0 pair](../../integrations/pakka/0.3.0-pairing.json) and [0.2.1 pair](../../integrations/pakka/0.2.1-pairing.json) remain independent.
+[Initial pairing](../../integrations/pakka/0.4.0-initial-trial-pairing.json), [archive identity](evidence/compresser-session-trial/archive-identity.json) and [source manifest](evidence/compresser-session-trial/source-manifest.json) bind the result. [Complete host record and retained raw evidence](../../../pakka/docs/verification/COMPRESSER-SESSION-TRIAL.md) own the coordinated 1.4 migration, 595 passing host tests / 2 existing Windows skips, installed core/product regression and actual interrupted-process case. Historical [0.3.0 pair](../../integrations/pakka/0.3.0-pairing.json) and [0.2.1 pair](../../integrations/pakka/0.2.1-pairing.json) remain independent.
 
 ## What the artifact is
 
