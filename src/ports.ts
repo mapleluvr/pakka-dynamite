@@ -57,6 +57,8 @@ export type InferenceRequest = {
 };
 /** All authorization/budgets/auth/provider routing stay in this host-owned job. */
 export type CompressionJob = {
+	/** A native conversational port owns repairs; the engine must not recreate primitive retries/fallbacks. */
+	handlesCorrections?: boolean;
 	/** Governed hosts require an exact returned attempt before any outcome adoption. */
 	requiresAttemptReceipt?: boolean;
 	signal: AbortSignal;

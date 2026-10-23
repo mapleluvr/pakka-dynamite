@@ -1,6 +1,12 @@
 # Durable / MAS bounded compatibility
 
-## Fixed target and current state
+## Current native Compresser trial
+
+The private library pair is `@pakka/dynamite@0.4.0` × exact peer `@pakka/agent@0.6.0`, Pi AI/Chord/Telemetry 1.4.0 and host-bundled Durable 1.4.0-pakka.1. [pairing.json](../integrations/pakka/pairing.json) pins the host archive; [trial verification](verification/COMPRESSER-SESSION-TRIAL.md) owns source/installed results and remaining limits. Earlier pairs remain byte-identical in [0.3.0-pairing.json](../integrations/pakka/0.3.0-pairing.json) and [0.2.1-pairing.json](../integrations/pakka/0.2.1-pairing.json).
+
+Bootstrap owns one adapter-local Compresser Session facade, shared across external Hosts. Source-job Conversations retain independent histories and original auxiliary reservations; shared error counters seal the container. Explicit compressionSession selection requires tool output and a finite request ceiling. The mature single-call and reduction/projection algorithms remain available. This library trial is separate from the historically accepted optional server product; it does not activate that product or imply its new-pair acceptance.
+
+## Historical fixed 0.2.1 target
 
 The original pairing `dynamite@0.1.0` at `5ff775a` with the old host was not compatible with the current Durable frame. Pakka retained its six-case real-install gate: one permission case passed; numbering, reduce, cap-64/cap-128 compression and reopen failed. That historical evidence is not replaced or renamed as a pass.
 

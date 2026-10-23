@@ -10,7 +10,8 @@ test("host pairing rejects different valid archive bytes before changing staged 
  const evidence = join(root, "artifacts/durable-migration/pairing-guard");
  mkdirSync(evidence, {recursive: true});
  const dir = mkdtempSync(join(evidence, "probe-"));
- const original = join(root, "artifacts/dependencies/pakka-agent-0.5.1.tgz");
+ const pairing = JSON.parse(readFileSync(join(root, "integrations/pakka/pairing.json"), "utf8"));
+ const original = join(root, `artifacts/dependencies/pakka-agent-${pairing.host.version}.tgz`);
  const provenance = join(root, "artifacts/dependencies/provenance.json");
  const before = readFileSync(original), beforeProvenance = readFileSync(provenance);
  assert.deepEqual([...before.subarray(0,2)], [0x1f, 0x8b]);

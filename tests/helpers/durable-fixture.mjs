@@ -39,6 +39,11 @@ export async function fixture(name, respond) {
 			}
 			requests.push(payload);
 			const answer = await respond?.(payload, requests.length) ?? { text: payload.model === "summary-local" ? SUMMARY : "MAIN-ANSWER" };
+			if (answer.error) {
+				response.writeHead(answer.error, { "content-type": "application/json" });
+				response.end(JSON.stringify({ error: { message: "LOCAL-COMPRESSER-FAILURE" } }));
+				return;
+			}
 			const base = {
 				id: "local-" + requests.length,
 				object: "chat.completion.chunk",
@@ -150,7 +155,7 @@ export async function fixture(name, respond) {
 	return f;
 }
 
-export function install(f, config = {}) {
+export function install(f, config = {}, options = {}) {
 	f.service?.dispose();
 	const owner = f.host.connect("dynamite-owner", [
 		"real_context.write",
@@ -164,6 +169,7 @@ export function install(f, config = {}) {
 	});
 	const binding = owner.bindStrategy(DEFAULT_STRATEGY_ID);
 	const service = createDynamite(binding, {
+		...options,
 		config: {
 			protectedTail: { steps: 2, tokens: 1 },
 			compressionWindowTokens: 1,

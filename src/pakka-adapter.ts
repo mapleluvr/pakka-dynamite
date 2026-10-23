@@ -1,5 +1,7 @@
 import type { BashExecutionRenderPatch, ContextFrame, EntryMessagePatch, HostOptions, JsonObject, JsonValue, ModelDTO, ProjectionPlan, SourceJob, StrategyBinding, ToolInvocationScope } from "@pakka/agent";
 import { billedPromptTokens } from "./accounting.ts";
+import { parseCompactionSubmission, decodeArtifacts } from "./artifacts.ts";
+import { verifySummary } from "./compressor.ts";
 import { normalizeConfig, type DynamiteConfig } from "./config.ts";
 import type { EntryLike, MessageLike } from "./entries.ts";
 import type { CompressionJob, RuntimeFrame, RuntimePorts } from "./ports.ts";
@@ -8,7 +10,7 @@ import { parseTags, type TagTarget } from "./tags.ts";
 import { createReduceTool, CTX_REDUCE_DESCRIPTION, CTX_REDUCE_PARAMETERS, CTX_REDUCE_TOOL_NAME } from "./tool.ts";
 
 export const DEFAULT_STRATEGY_ID = "default-context-strategy";
-export type DynamiteOptions = { config?: Partial<DynamiteConfig>; notify?: (message: string, level?: "info" | "warning" | "error") => void };
+export type DynamiteOptions = { config?: Partial<DynamiteConfig>; /** Explicit native correction driver; hard per-job request ceiling, still capped by host policy. */ compressionSession?: { maxCalls: number }; notify?: (message: string, level?: "info" | "warning" | "error") => void };
 export type DynamiteService = {
 	reduce(tags: string | readonly TagTarget[]): Promise<QueueResult>;
 	flush(): Promise<FlushResult>;
@@ -110,6 +112,14 @@ function selectModels(config: DynamiteConfig, catalog: readonly ModelDTO[], fram
 /** Install only an already-activated principal-bound binding; bootstrap retains Host/credentials. */
 export function createDynamite(binding: StrategyBinding, options: DynamiteOptions = {}): DynamiteService {
 	let config = structuredClone(normalizeConfig(options.config).config), disposed = false;
+	const compressionSession = options.compressionSession ? { ...options.compressionSession } : undefined;
+	function validateMode(next: DynamiteConfig): void {
+		if (!compressionSession) return;
+		if (!Number.isSafeInteger(compressionSession.maxCalls) || compressionSession.maxCalls < 1 || Object.keys(compressionSession).some(key => key !== "maxCalls")) throw new Error("Invalid native compression Session request budget");
+		if (next.compressionFormat !== "tool") throw new Error("Native compression requires tool output");
+		if (next.compressionFallbackModels.length || next.compressionFallbackToSessionModel) throw new Error("Native compression uses one fixed model; legacy fallback is not supported");
+	}
+	validateMode(config);
 	const jobs = new WeakMap<CompressionJob, SourceJob>();
 	let ownedJobs = new Set<SourceJob>();
 	let background = new Set<Promise<void>>();
@@ -121,13 +131,25 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 			const fault = storageFaults.get(JSON.stringify([binding.id, scope.sessionId]));
 			if (fault) throw new Error("Artifact storage latched: " + fault);
 			const host = binding.createJob(scope.basis as ContextFrame["basis"], { planId: scope.planId, targetEntryIds: scope.targetEntryIds, contextEntryIds: scope.contextEntryIds, maxCalls: scope.maxAttempts, requireArtifactReceipt: scope.models.length > 0 });
-			const engine: CompressionJob = { requiresAttemptReceipt: scope.models.length > 0, signal: host.signal, check: () => host.check(), async infer(request) {
+			const nativeCorrections = compressionSession !== undefined && scope.models.length > 0;
+			const allowed = [...scope.contextEntryIds, ...scope.targetEntryIds];
+			const validateCall: Parameters<SourceJob["converse"]>[1] = call => {
+				try {
+					const submitted = parseCompactionSubmission(call.arguments, allowed), verification = verifySummary(submitted.summary);
+					if (!verification.ok) return verification.reason;
+					decodeArtifacts({ schemaVersion: 1, toolCallId: call.id, graphs: submitted.graphs, clues: submitted.clues, unresolved: submitted.unresolved }, allowed);
+					return undefined;
+				} catch (error) { return "Compaction source/graph/persisted-envelope validation failed: " + String(error); }
+			};
+			const engine: CompressionJob = { handlesCorrections: nativeCorrections, requiresAttemptReceipt: scope.models.length > 0, signal: host.signal, check: () => host.check(), async infer(request) {
 				request.options.signal?.throwIfAborted();
 				const abort = () => host.cancel(String(request.options.signal?.reason ?? "Dynamite cancelled"));
 				request.options.signal?.addEventListener("abort", abort, { once: true });
 				try {
-					const result = await host.infer({ modelKey: request.model.id, systemPrompt: SUMMARY_SYSTEM + "\n\n" + request.instructions, prompt: JSON.stringify(request.messages), maxOutputTokens: request.options.maxTokens, thinkingLevel: request.options.thinkingLevel, ...(request.outputTool ? { outputTool: request.outputTool as Parameters<SourceJob["infer"]>[0]["outputTool"] } : {}) });
-					const usage = result.usageStatus === "known" && result.usage ? { input: result.usage.input, output: result.usage.output, cacheRead: result.usage.cacheRead, cacheWrite: result.usage.cacheWrite } : undefined;
+					const input = { modelKey: request.model.id, systemPrompt: SUMMARY_SYSTEM + "\n\n" + request.instructions, prompt: JSON.stringify(request.messages), maxOutputTokens: request.options.maxTokens, thinkingLevel: request.options.thinkingLevel, ...(request.outputTool ? { outputTool: request.outputTool as Parameters<SourceJob["infer"]>[0]["outputTool"] } : {}) };
+					const result = nativeCorrections ? await host.converse(input, validateCall) : await host.infer(input);
+					const reported = result.compresser ? (result.compresser.usageStatus === "known" ? result.compresser.reportedUsage : undefined) : (result.usageStatus === "known" ? result.usage : undefined);
+					const usage = reported ? { input: reported.input, output: reported.output, cacheRead: reported.cacheRead, cacheWrite: reported.cacheWrite } : undefined;
 					if (result.status !== "completed") throw Object.assign(new Error(result.reason ?? "Auxiliary inference failed"), { ...(usage ? { usage } : {}), attemptId: result.attemptId });
 					return { text: result.text ?? "", ...(result.toolCall ? { toolCall: structuredClone(result.toolCall) } : {}), model: request.model, attemptId: result.attemptId, ...(usage ? { usage } : {}) };
 				} finally { request.options.signal?.removeEventListener("abort", abort); }
@@ -167,7 +189,8 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 	function safeNotify(message: string, level: "info" | "warning" | "error" = "error"): void { try { options.notify?.(message, level); } catch { /* host notification is advisory */ } }
 	function start(active: DynamiteRuntime, frame: ContextFrame): Promise<void> {
 		if (!config.enabled || !config.autoCompress) return Promise.resolve();
-		const trigger = selectModels(config, binding.models(), frame);
+		const selected = selectModels(config, binding.models(), frame);
+		const trigger = compressionSession ? { ...selected, attemptsPerModel: compressionSession.maxCalls } : selected;
 		const pending = active.startCompression(view(), trigger);
 		background.add(pending); void pending.then(() => background.delete(pending), () => background.delete(pending)); return pending;
 	}
@@ -202,7 +225,7 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 		async reduce(tags: string | readonly TagTarget[]) { const active = current().runtime; const targets = typeof tags === "string" ? parseTags(tags).targets : tags; if (!targets.length) throw new Error("No usable reduce tags"); return active.reduce(targets, "user", view()); },
 		async flush() { return current().runtime.flush(view()); }, async status() { return current().runtime.status(view()); }, async artifacts() { return current().runtime.artifacts(view()); }, async info() { return current().runtime.info(view()); },
 		config() { current(); return structuredClone(config); },
-		configure(patch: Partial<DynamiteConfig>) { current(); stop(); config = structuredClone(normalizeConfig({ ...config, ...structuredClone(patch) }).config); runtime = makeRuntime(); return structuredClone(config); },
+		configure(patch: Partial<DynamiteConfig>) { current(); const next = structuredClone(normalizeConfig({ ...config, ...structuredClone(patch) }).config); validateMode(next); stop(); config = next; runtime = makeRuntime(); return structuredClone(config); },
 		async compress() { const active = current(); return start(active.runtime, active.frame); },
 		async waitForCompression() { while (background.size) await Promise.all([...background]); },
 		cancelCompression() { current(); stop(); runtime = makeRuntime(); },

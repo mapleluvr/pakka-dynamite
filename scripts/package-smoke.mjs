@@ -13,7 +13,7 @@ if (!process.argv[2]) throw new Error("Supply the explicit @pakka/agent checkout
 const hostRoot = resolve(process.argv[2]);
 const artifacts = join(root, "artifacts", "package-smoke");
 mkdirSync(artifacts, { recursive: true });
-const consumer = mkdtempSync(join(tmpdir(), "dynamite-packed-consumer-"));
+const consumer = realpathSync.native(mkdtempSync(join(tmpdir(), "dynamite-packed-consumer-")));
 const env = Object.fromEntries(["PATH", "PATHEXT", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP"].flatMap(key => process.env[key] ? [[key, process.env[key]]] : []));
 Object.assign(env, { HOME: consumer, USERPROFILE: consumer, PI_CODING_AGENT_DIR: join(consumer, "isolated-profile"), PI_OFFLINE: "1", DO_NOT_TRACK: "1", NO_COLOR: "1",
  DYNAMITE_TEST_ARTIFACTS: join(consumer, "evidence", "dynamite"), PAKKA_TEST_ARTIFACTS: join(consumer, "evidence", "host") });
@@ -33,14 +33,15 @@ assert.equal(hostManifest.name,"@pakka/agent"); assert.equal(hostManifest.versio
 if (lstatSync(join(hostRoot, "node_modules")).isSymbolicLink()) throw new Error("Host node_modules must be lane-local");
 // Reuse the audited, bootstrapped artifact, not a workspace pack bypassing
 // Pakka's prepack guard. Source tests consume this same pinned host archive.
-const hostTar = join(root,"artifacts/dependencies","pakka-agent-0.5.1.tgz");
+const hostArchive = `pakka-agent-${pairing.host.version}.tgz`;
+const hostTar = join(root,"artifacts/dependencies",hostArchive);
 const provenance = JSON.parse(readFileSync(join(root,"artifacts/dependencies/provenance.json"),"utf8"));
 const digest = path => createHash("sha256").update(readFileSync(path)).digest("hex");
 assert.equal(digest(hostTar),provenance.sha256,"Host differs from pinned development tarball");
 assert.equal(digest(hostTar),pairing.host.tarballSha256,"Host differs from pinned development pairing");
 const inspect = spawnSync("tar",["-xOf",basename(hostTar),"package/package.json"],{cwd:dirname(hostTar),env,encoding:"utf8"});
 assert.equal(inspect.status,0);const packedHost=JSON.parse(inspect.stdout);
-assert.equal(packedHost.version,hostManifest.version);assert.equal(packedHost.dependencies["@earendil-works/pi-durable"],"1.0.3-pakka.1");
+assert.equal(packedHost.version,hostManifest.version);assert.equal(packedHost.dependencies["@earendil-works/pi-durable"],pairing.host.durableVersion);
 assert.ok(packedHost.bundleDependencies.includes("@earendil-works/pi-durable"));
 const list=spawnSync("tar",["-tf",basename(hostTar)],{cwd:dirname(hostTar),env,encoding:"utf8",maxBuffer:8*1024*1024});
 assert.equal(list.status,0);const hostFiles=list.stdout.split(/\r?\n/).filter(path=>path&&!path.endsWith("/"));assert.ok(hostFiles.length>0);
@@ -53,7 +54,7 @@ run("install", [npmCli, "install", "--ignore-scripts", "--no-audit", "--no-fund"
 const installed = JSON.parse(readFileSync(join(consumer, "node_modules/@pakka/dynamite/package.json"), "utf8"));
 assert.equal(installed.private, true); assert.equal(installed.pi, undefined); assert.equal(installed.version,expected.version);
 assert.deepEqual(installed.peerDependencies,expected.peerDependencies); assert.equal(installed.dependencies, undefined);
-assert.equal(installed.devDependencies["@pakka/agent"],"file:artifacts/dependencies/pakka-agent-0.5.1.tgz");
+assert.equal(installed.devDependencies["@pakka/agent"],"file:artifacts/dependencies/"+hostArchive);
 assert.equal(installed.exports["."].import, "./dist/index.js"); assert.equal(installed.exports["."].types, "./dist/index.d.ts");
 assert.equal(existsSync(join(consumer, "node_modules/@pakka/dynamite/artifacts")), false);
 for (const name of ["@pakka/agent", "@pakka/dynamite"]) { const path = join(consumer, "node_modules", name); assert.equal(lstatSync(path).isSymbolicLink(), false); assert.equal(realpathSync(path), path); }
@@ -86,8 +87,9 @@ const inventory = Object.fromEntries(cohort.map(name => [name, []]));
 function walk(node) { for (const [name, child] of Object.entries(node.dependencies ?? {})) { if (inventory[name]) inventory[name].push(child.version); walk(child); } }
 walk(tree); for (const name of cohort) {
  inventory[name] = [...new Set(inventory[name])];
- const present=["pi-ai","chord","pi-telemetry","pi-durable"].some(part=>name.endsWith("/"+part));
- assert.deepEqual(inventory[name],present?[name.endsWith("/pi-durable")?"1.0.3-pakka.1":"1.0.3"]:[],"Unexpected production dependency: "+name);
+ const present=["pi-ai","chord","pi-telemetry","pi-codemode","pi-durable"].some(part=>name.endsWith("/"+part));
+ const cohortVersion=pairing.host.durableVersion.split("-")[0];
+ assert.deepEqual(inventory[name],present?[name.endsWith("/pi-durable")?pairing.host.durableVersion:cohortVersion]:[],"Unexpected production dependency: "+name);
 }
 function beneath(base, path) { const difference = relative(base, path); return !difference.startsWith("..") && !isAbsolute(difference); }
 const lock = JSON.parse(readFileSync(join(consumer, "package-lock.json"), "utf8"));
@@ -101,6 +103,6 @@ for(const name of readdirSync(env.DYNAMITE_TEST_ARTIFACTS)){
 assert.ok(requests>0);assert.equal(errors,0);
 const summary = { consumer, node: process.version,integrationTests: counts(integrationOutput),testFiles:integrationTests,declarations: "passed",inventory,providerRequests:requests,providerErrors:errors,
  tarballs: [hostPack, strategyPack].map(packed => ({ name: packed.name, version: packed.version, path: join(consumer, packed.filename), shasum: packed.shasum, sha256:digest(join(consumer,packed.filename)),integrity:packed.integrity,files:packed.fileCount??packed.files.length })), evidence: join(consumer, "evidence") };
-assert.ok(beneath(tmpdir(), consumer));
+assert.ok(beneath(realpathSync.native(tmpdir()), consumer));
 writeFileSync(join(artifacts, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
 console.log(JSON.stringify(summary, null, 2));

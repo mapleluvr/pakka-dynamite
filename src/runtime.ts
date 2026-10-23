@@ -475,13 +475,15 @@ export class DynamiteRuntime {
 				const { window, stepRange, context } = plan;
 				const scope = this.#compressionScope(plan, live, models, attemptsPerModel);
 				const job = await this.#base.ports.createJob(scope);
+				if (job.handlesCorrections && models.length !== 1) throw new Error("A native correction job requires one fixed compression model");
+				const outerAttempts = job.handlesCorrections ? 1 : attemptsPerModel;
 				this.#checkBatch(trigger, config);
 				let accepted = false;
 				let finalOutcome: CompressionOutcome | undefined;
 				let attemptIndex = 0;
 
 				for (const candidate of models) {
-					for (let attempt = 0; attempt < attemptsPerModel; attempt += 1) {
+					for (let attempt = 0; attempt < outerAttempts; attempt += 1) {
 						await job.check();
 						this.#checkBatch(trigger, config);
 						const before = await this.#snapshot(view, config);

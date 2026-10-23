@@ -1,5 +1,5 @@
 import { createDynamite, createDynamiteTool, DynamiteRuntime, type DynamiteOptions, type DynamiteService, type HostBase, type HostView, type RuntimeFrame, type RuntimeLifecycle, type RuntimePorts, type CompressionScope, type CompressionJob, type ProjectionResult, type SummaryRange, type InferenceRequest, type AppendReceipt, type MessageLike, type RunRecord } from "@pakka/dynamite";
-import type { BashExecutionRenderPatch, HostOptions, StrategyBinding } from "@pakka/agent";
+import { createCompresserSession, type CompresserSession, type CompresserSessionOptions, type CompresserSnapshot, type SourceJob, type BashExecutionRenderPatch, type HostOptions, type StrategyBinding } from "@pakka/agent";
 
 export function install(binding: StrategyBinding, options: DynamiteOptions): DynamiteService {
 	const service = createDynamite(binding, options);
@@ -14,6 +14,10 @@ export function install(binding: StrategyBinding, options: DynamiteOptions): Dyn
 	return service;
 }
 export function construct(base: HostBase): DynamiteRuntime { return new DynamiteRuntime(base); }
+export async function nativeBootstrap(options: CompresserSessionOptions): Promise<CompresserSession> { return createCompresserSession(options); }
+export async function nativeSnapshot(session: CompresserSession): Promise<CompresserSnapshot> { return session.snapshot(); }
+export function nativeInstall(binding: StrategyBinding): DynamiteService { return createDynamite(binding, { compressionSession: { maxCalls: 8 }, config: { compressionFormat: "tool", compressionFallbackModels: [], compressionFallbackToSessionModel: false } }); }
+export type NativePort = [Parameters<SourceJob["converse"]>, ReturnType<SourceJob["converse"]>, NonNullable<HostOptions["inference"]>["compresserSession"]];
 export type PortSurface = [HostView, RuntimeFrame, RuntimeLifecycle, RuntimePorts, CompressionScope, CompressionJob, ProjectionResult, SummaryRange, InferenceRequest, AppendReceipt, MessageLike, RunRecord];
 export const renderPatch: BashExecutionRenderPatch = {
 	kind: "bashExecution", sourceEntryId: "source", messageIndex: 0,
