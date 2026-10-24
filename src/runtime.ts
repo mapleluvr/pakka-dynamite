@@ -465,8 +465,17 @@ export class DynamiteRuntime {
 				Math.floor(trigger.attemptsPerModel ?? config.compressionAttemptsPerModel),
 			);
 			const failedPlans: FixedWindowPlan[] = [];
+			const nativeWork: Promise<unknown>[] = [];
+			let completionQueue: Promise<unknown> = Promise.resolve();
+			const adopt = <T>(operation: () => Promise<T>): Promise<T> => {
+				const result = completionQueue.then(operation);
+				completionQueue = result.catch(() => {});
+				return result;
+			};
 
+			try {
 			for (const plan of plans) {
+
 				this.#checkBatch(trigger, config);
 				const live = await this.#snapshot(view, config);
 				this.#checkLifecycle(current, live);
@@ -476,7 +485,9 @@ export class DynamiteRuntime {
 				const scope = this.#compressionScope(plan, live, models, attemptsPerModel);
 				const job = await this.#base.ports.createJob(scope);
 				if (job.handlesCorrections && models.length !== 1) throw new Error("A native correction job requires one fixed compression model");
+				const runPlan = async () => {
 				const outerAttempts = job.handlesCorrections ? 1 : attemptsPerModel;
+
 				this.#checkBatch(trigger, config);
 				let accepted = false;
 				let finalOutcome: CompressionOutcome | undefined;
@@ -490,10 +501,11 @@ export class DynamiteRuntime {
 						this.#checkLifecycle(current, before);
 						await job.check();
 						this.#checkBatch(trigger, config);
-						if (!this.#isCompressionPlanUsable([plan], before)) return;
+						if (!this.#isCompressionPlanUsable([plan], before)) return false;
+
 						const signal = AbortSignal.any([this.#stop.signal, job.signal, AbortSignal.timeout(COMPRESSION_TIMEOUT_MS), ...(trigger.signal ? [trigger.signal] : [])]);
 						signal.throwIfAborted();
-						const outcome = await compressWindow({
+						let outcome = await compressWindow({
 							format: config.compressionFormat,
 							planId: scope.planId,
 							attemptIndex: ++attemptIndex,
@@ -513,7 +525,9 @@ export class DynamiteRuntime {
 						});
 						finalOutcome = outcome;
 						try {
+							const usable = await adopt(async () => {
 							signal.throwIfAborted();
+
 							await job.check();
 							this.#checkBatch(trigger, config);
 							const completion = await this.#snapshot(view, config, current.path);
@@ -526,18 +540,28 @@ export class DynamiteRuntime {
 							if (job.requiresAttemptReceipt && !outcome.attemptId)
 								throw new Error("Host inference has no attempt receipt; outcome adoption unavailable");
 							const usable = this.#isCompressionPlanUsable([plan], completion);
+							const blockId = this.#nextBlockId(completion);
+							if (usable && outcome.status === "ok") {
+								outcome = { ...outcome, run: { ...outcome.run, blockId }, block: { ...outcome.block, blockId } };
+								finalOutcome = outcome;
+							}
 							const records: StoreRecord[] = usable
 								? (outcome.status === "ok" ? [outcome.run, outcome.block] : [outcome.run])
+
 								: [{ ...outcome.run, atHostEntryId: null, outcome: "superseded" }];
 							await this.#write(completion, records, job, outcome.attemptId ? [outcome.attemptId] : undefined);
-							if (!usable) return;
-							if (outcome.status === "ok") {
-								this.#blockJobs.set(`${completion.path}:${outcome.block.blockId}`, { job, scope, lifecycle: { ...completion.frame.lifecycle } });
+							if (usable && outcome.status === "ok") {
+								this.#blockJobs.set(`${completion.path}:${blockId}`, { job, scope, lifecycle: { ...completion.frame.lifecycle } });
+
 								accepted = true;
-								this.#notifyThrottled(view, `Compaction:${outcome.block.blockId} ready (${window.entryIds.length} entries, steps ${stepRange.from}-${stepRange.to}); commits at the next trigger`, "info");
-								break;
+								this.#notifyThrottled(view, `Compaction:${blockId} ready (${window.entryIds.length} entries, steps ${stepRange.from}-${stepRange.to}); commits at the next trigger`, "info");
 							}
+							return usable;
+							});
+							if (!usable) return false;
+							if (accepted) break;
 						} catch (error) {
+
 							await this.#audit(outcome, scope, describeError(error));
 							throw error;
 						}
@@ -550,6 +574,19 @@ export class DynamiteRuntime {
 					const detail = finalOutcome?.status === "rejected" ? finalOutcome.reason : finalOutcome?.status === "failed" ? finalOutcome.error : "no compression model is available";
 					this.#notifyThrottled(view, `compression failed (steps ${stepRange.from}-${stepRange.to}) after retry/fallback chain: ${detail}`, "error");
 				}
+				};
+				if (job.handlesCorrections) {
+					const work = runPlan();
+					// Observe immediately while subsequent source jobs are still being admitted.
+					void work.catch(() => {});
+					nativeWork.push(work);
+				} else if (await runPlan() === false) return;
+			}
+			} finally {
+				// Drain every started native job before releasing the batch slot, even if later planning fails.
+				const settled = await Promise.allSettled(nativeWork);
+				const failed = settled.find(result => result.status === "rejected");
+				if (failed?.status === "rejected") throw failed.reason;
 			}
 
 			if (failedPlans.length > 0) {

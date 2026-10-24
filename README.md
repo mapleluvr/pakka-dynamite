@@ -1,13 +1,15 @@
 # Pakka Dynamite
 
-Private `@pakka/dynamite@0.4.0` trial artifact: a headless context strategy for the governed `@pakka/agent@0.6.0` Durable host. Current work and adopted expectations start at [docs/OVERVIEW.md](docs/OVERVIEW.md). It numbers effective history, queues reductions, and substitutes completed summaries in outgoing requests. Canonical session entries remain unchanged. No Pi extension registration or discovery runs from the package root.
+Private `@pakka/dynamite@0.5.0` trial artifact: a headless context strategy for the governed `@pakka/agent@0.7.0` Durable host. Current work and adopted expectations start at [docs/OVERVIEW.md](docs/OVERVIEW.md). It numbers effective history, queues reductions, and substitutes completed summaries in outgoing requests. Canonical session entries remain unchanged. No Pi extension registration or discovery runs from the package root.
+
 
 ## Install From Private Tarballs
 
 Install **both** locally built packages in your application:
 
 ```sh
-npm install --ignore-scripts /path/to/pakka-agent-0.6.0.tgz /path/to/pakka-dynamite-0.4.0.tgz
+npm install --ignore-scripts /path/to/pakka-agent-0.7.0.tgz /path/to/pakka-dynamite-0.5.0.tgz
+
 ```
 
 The host is an exact peer, not a bundled mutable session or duplicated declaration contract. Bootstrap retains endpoints, credentials, model policies and `Host`; Dynamite receives only a principal-bound `StrategyBinding`. The same service can bind a managed Conversation Host. Install one service per Conversation, never share a binding between members. See [Durable compatibility and acceptance](docs/DURABLE-COMPATIBILITY.md).
@@ -87,19 +89,25 @@ await host.dispose();
 await compresser.close(); // Bootstrap closes only after all participating Hosts/services.
 ```
 
-Tolerances are required, not defaults; 3/4 are example inputs. Host model/policy allowlists and per-job/Session budgets also cap every request. Each source job gets its own internal Conversation; the same external Conversation can trigger several. There is no container Conversation-count setting. Native corrections retain prior drafts and failed tool results, require complete replacement submissions and share cumulative container counters. Reaching either tolerance seals all children and retains the last reason.
+Tolerances are required, not defaults; 3/4 are example inputs. Host model/policy allowlists and per-job/Session budgets also cap every request. Each source job gets its own internal Conversation; the same external Conversation can trigger several. There is no container Conversation-count setting. Native corrections retain prior drafts and failed tool results and require complete replacement submissions. Each Compressor Conversation independently owns both cumulative counters and its seal/last error; reaching a tolerance leaves other jobs and their returned candidates usable. Independent native windows generate concurrently; only atomic artifact adoption and block-ID allocation are serialized. Local P2/P3 outputs feed a separate asynchronous merge mechanism, not shared compressor history.
 
-This mode requires tool format and one fixed allowlisted model; legacy fallback configuration is rejected. The engine does not retry by creating a new job/container after native failure. Every continuation is independently audited against its external source; successful artifact adoption remains separate. Incomplete interrupted work is quarantined on trusted reopen, not automatically replayed. A stale writer claim requires explicit trusted recovery first.
 
-Read [trial evidence and remaining scope](docs/verification/COMPRESSER-SESSION-TRIAL.md) and [current state](docs/state/artifacts.md). The existing single-call/text path and default autoCompress=false remain available.
+This mode requires tool format and one fixed allowlisted model; legacy fallback configuration is rejected. A native job bypasses the primitive retry/fallback chain; re-admitting the same source job retains its Conversation and seal. Every continuation is independently audited against its external source; successful artifact adoption remains separate. Incomplete interrupted work is quarantined on trusted reopen, not automatically replayed. A stale writer claim requires explicit trusted recovery first.
+
+
+Conversation policy uses storage schema v2. Legacy aggregate-policy stores require explicit migration rather than silently resetting counts; select new storage deliberately for this trial and retain the old store/paired reader for historical inspection.
+
+Read [Conversation isolation evidence and remaining scope](docs/verification/COMPRESSOR-CONVERSATION-ISOLATION.md) and [current state](docs/state/artifacts.md). The existing single-call/text path and default autoCompress=false remain available.
 
 ## Development And Verification
+
 
 Node 24+ and npm are required. Use real lane-local `node_modules`, not a shared symlink. Before `npm ci` on a clean checkout, stage the unpublished host tarball using an **explicit** checkout or tarball:
 
 ```sh
 npm run bootstrap:host -- /path/to/pakka-checkout
-# Or: npm run bootstrap:host -- /path/to/pakka-agent-0.6.0.tgz
+# Or: npm run bootstrap:host -- /path/to/pakka-agent-0.7.0.tgz
+
 npm ci --ignore-scripts --no-audit --no-fund
 npm test
 npm run typecheck
@@ -109,9 +117,12 @@ npm run smoke:package -- /path/to/pakka-checkout
 npm run example:pakka
 ```
 
-The bootstrap uses Pakka's audited `pack:agent` staging for a supplied checkout, or inspects a supplied audited tarball, then stages it under ignored `artifacts/dependencies/`. A direct workspace pack bypassing the guard is rejected because its Durable dependency is a build-only `file:` input. [The development pairing](integrations/pakka/pairing.json) pins this new host SHA; the historical `0.2.1 × 0.5.0` and `0.3.0 × 0.5.1` pairs are retained unchanged in [0.2.1-pairing.json](integrations/pakka/0.2.1-pairing.json) and [0.3.0-pairing.json](integrations/pakka/0.3.0-pairing.json). A new host archive must be explicitly rebased with evidence; a different archive is rejected before staged evidence is overwritten. `package-lock.json` independently pins those exact bytes. When intentionally accepting new host bytes, first rebase the pairing with new acceptance evidence while retaining the historical pair, then refresh with `npm install --package-lock-only --ignore-scripts --no-audit --no-fund --save-dev @pakka/agent@file:artifacts/dependencies/pakka-agent-0.6.0.tgz`, review the changed integrity, then run `npm ci`. Plain lock-only install may retain an old hash for the same file path; explicitly reinstalling the named DEV dependency reads the new bytes. A mismatch is an installation failure, not something to bypass. No migration-worktree path is committed.
+The bootstrap uses Pakka's audited `pack:agent` staging for a supplied checkout, or inspects a supplied audited tarball, then stages it under ignored `artifacts/dependencies/`. A direct workspace pack bypassing the guard is rejected because its Durable dependency is a build-only `file:` input. [The development pairing](integrations/pakka/pairing.json) pins this new host SHA; the historical `0.2.1 × 0.5.0` and `0.3.0 × 0.5.1` pairs are retained unchanged in [0.2.1-pairing.json](integrations/pakka/0.2.1-pairing.json) and [0.3.0-pairing.json](integrations/pakka/0.3.0-pairing.json); the earlier aggregate-policy trial remains in [0.4.0-pairing.json](integrations/pakka/0.4.0-pairing.json). A new host archive must be explicitly rebased with evidence; a different archive is rejected before staged evidence is overwritten. `package-lock.json` independently pins those exact bytes. When intentionally accepting new host bytes, first rebase the pairing with new acceptance evidence while retaining the historical pair, then refresh with `npm install --package-lock-only --ignore-scripts --no-audit --no-fund --save-dev @pakka/agent@file:artifacts/dependencies/pakka-agent-0.7.0.tgz`, review the changed integrity, then run `npm ci`. Plain lock-only install may retain an old hash for the same file path; explicitly reinstalling the named DEV dependency reads the new bytes. A mismatch is an installation failure, not something to bypass. No migration-worktree path is committed.
 
-The package smoke builds Dynamite and consumes the exact audited host tarball used by development (SHA-256 must match both pairing and staging provenance), installs both into a separate temporary consumer with its own dependencies, compiles real public declarations, and runs the complete local HTTP Dynamite integration matrix against installed compiled exports plus the host's independent cut/artifact/inference smoke. The current host cohort and source regression are recorded in [the native trial](docs/verification/COMPRESSER-SESSION-TRIAL.md), separately from historical M6 acceptance. The production Pi cohort comprises AI/Chord/Telemetry **1.4.0**, bundled **pi-durable 1.4.0-pakka.1**, and its required **pi-codemode 1.4.0** dependency. The pi-coding-agent oracle, pi-agent-core, pi-tui and pi-mcp must be absent; the Compresser declares only its controlled submission tool. It preserves requests, raw JSONL, journals and ownership markers in ignored/temp evidence. Package artifacts, `node_modules` and dev tarballs are never bundled. Valid devDependency metadata remains in the manifest, but consumers need only the exact peer and its normal dependencies.
+
+
+The package smoke builds Dynamite and consumes the exact audited host tarball used by development (SHA-256 must match both pairing and staging provenance), installs both into a separate temporary consumer with its own dependencies, compiles real public declarations, and runs the complete local HTTP Dynamite integration matrix against installed compiled exports plus the host's independent cut/artifact/inference smoke. The current host cohort and source/installed regression are recorded in [the Conversation-isolated trial](docs/verification/COMPRESSOR-CONVERSATION-ISOLATION.md), separately from historical M6 acceptance. The production Pi cohort comprises AI/Chord/Telemetry **1.4.0**, bundled **pi-durable 1.4.0-pakka.1**, and its required **pi-codemode 1.4.0** dependency. The pi-coding-agent oracle, pi-agent-core, pi-tui and pi-mcp must be absent; the Compresser declares only its controlled submission tool. It preserves requests, raw JSONL, journals and ownership markers in ignored/temp evidence. Package artifacts, `node_modules` and dev tarballs are never bundled. Valid devDependency metadata remains in the manifest, but consumers need only the exact peer and its normal dependencies.
+
 
 The pure injected engine remains available as `DynamiteRuntime`; [`docs/ENGINE-PORTS.md`](docs/ENGINE-PORTS.md) and `examples/headless.mjs` describe that lower-level contract. Historical Pi acquisition helpers are test-only, not an installation path.
 

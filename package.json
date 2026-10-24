@@ -1,7 +1,7 @@
 {
   "name": "@pakka/dynamite",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Headless Dynamite strategy engine for a governed Pakka host.",
   "type": "module",
   "main": "./dist/index.js",
@@ -22,6 +22,7 @@
     "integrations/pakka/0.2.1-pairing.json",
     "integrations/pakka/0.3.0-pairing.json",
     "integrations/pakka/0.4.0-initial-trial-pairing.json",
+    "integrations/pakka/0.4.0-pairing.json",
     "examples/headless.mjs",
     "examples/local-pakka.mjs",
     "README.md"
@@ -38,7 +39,7 @@
     "pack:check": "npm pack --dry-run"
   },
   "peerDependencies": {
-    "@pakka/agent": "0.6.0"
+    "@pakka/agent": "0.7.0"
   },
   "devDependencies": {
     "@earendil-works/chord": "1.4.0",
@@ -49,7 +50,7 @@
     "@earendil-works/pi-mcp": "1.4.0",
     "@earendil-works/pi-telemetry": "1.4.0",
     "@earendil-works/pi-tui": "1.4.0",
-    "@pakka/agent": "file:artifacts/dependencies/pakka-agent-0.6.0.tgz",
+    "@pakka/agent": "file:artifacts/dependencies/pakka-agent-0.7.0.tgz",
     "@types/node": "26.6.4",
     "typescript": "7.0.2"
   }

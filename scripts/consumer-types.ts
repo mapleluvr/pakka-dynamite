@@ -16,6 +16,7 @@ export function install(binding: StrategyBinding, options: DynamiteOptions): Dyn
 export function construct(base: HostBase): DynamiteRuntime { return new DynamiteRuntime(base); }
 export async function nativeBootstrap(options: CompresserSessionOptions): Promise<CompresserSession> { return createCompresserSession(options); }
 export async function nativeSnapshot(session: CompresserSession): Promise<CompresserSnapshot> { return session.snapshot(); }
+export function nativeConversationPolicy(row: CompresserSnapshot["conversations"][number]): [number, number, boolean, CompresserSnapshot["lastError"]] { return [row.toolErrors, row.unresolvedErrors, row.sealed, row.lastError]; }
 export function nativeInstall(binding: StrategyBinding): DynamiteService { return createDynamite(binding, { compressionSession: { maxCalls: 8 }, config: { compressionFormat: "tool", compressionFallbackModels: [], compressionFallbackToSessionModel: false } }); }
 export type NativePort = [Parameters<SourceJob["converse"]>, ReturnType<SourceJob["converse"]>, NonNullable<HostOptions["inference"]>["compresserSession"]];
 export type PortSurface = [HostView, RuntimeFrame, RuntimeLifecycle, RuntimePorts, CompressionScope, CompressionJob, ProjectionResult, SummaryRange, InferenceRequest, AppendReceipt, MessageLike, RunRecord];
