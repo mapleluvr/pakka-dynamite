@@ -1,11 +1,15 @@
 # Pakka Dynamite
 
-Pakka Dynamite is a private, host-governed strategy for context reduction, compression and source-linked P1/P2/P3/P4 artifacts.
+Pakka Dynamite 是由宿主授权的上下文策略，负责编号、reduce、compression，以及带固定来源的 P1/P2/P3/P4 产物。
 
-The explicit Conversation-isolated trial uses `@pakka/dynamite@0.5.0` with exact peer `@pakka/agent@0.7.0` and bundled Durable `1.4.0-pakka.1`. One long-lived Compresser Session serves external business Sessions/Conversations through independent source-job Conversations; one external Conversation may start several. Independent windows run concurrently; each Compressor Conversation owns its two cumulative counters and seal. A sibling's tolerance leaves in-flight work, successful receipts and new independent jobs usable. Cross-job P2/P3 merging belongs to a separate asynchronous mechanism. Explicit `compressionSession: { maxCalls }` selects native repair; text/single-call operation and automatic compression defaults remain available.
+## 当前工作入口
 
-Read [current artifact/service state](state/artifacts.md), [realized host lifecycle](../../pakka/docs/state/compressor-session.md), [formation](changes/compressor-repair-session.md), [Conversation-isolated trial verification](verification/COMPRESSOR-CONVERSATION-ISOLATION.md), [public ports](ENGINE-PORTS.md) and [fixed pairing](../integrations/pakka/pairing.json). Native handles stay in Pakka's adapter; Dynamite validates output and adopts the external source-bound artifact.
+当前前沿是 SQLite 持久化模式：固定工作计划、原子采纳、封存结果恢复、有限预算和增量历史读取。
 
-The corrected trial covers real localhost source and installed-library paths. Its P1 is block.text; P2/P3/P4 remain one versioned block.artifacts bundle (P3 is nested in graphs). Four independent stores, per-layer decay and active retrieval are not implemented by this trial. Remaining work concerns operational retention/inspection, deliberately authorized recovery/replacement and separate optional product assembly; it is not default server activation or an acceptance of every storage/provider combination. [Host tasks](../../pakka/openspec/changes/add-compressor-repair-session/tasks.md) own the gaps; local execution is in docs/.temp/active-plan.md.
+- 预期声明：[持久化](state/persistence.md)、[产物与 Compresser](state/artifacts.md)。
+- 接口与安装：[ENGINE-PORTS](ENGINE-PORTS.md)、[README](../README.md)、[开发配对](../integrations/pakka/pairing.json)。
+- 形成与执行：[SQLite 形成记录](changes/sqlite-persistence.md)、[宿主 tasks](../../pakka/openspec/changes/adopt-dynamite-sqlite-persistence/tasks.md)。
 
-The [initial tool-output record](verification/TOOL-CALLING-ARTIFACTS.md), [retry observation](verification/COMPRESSOR-RETRY-BEHAVIOR.md) and [original design notes](dynamite-design-notes.md) retain their version-scoped meaning. Historical partial reviews retain their failed status; adversarial review is no longer selected under the operator instruction.
+## 形成记录
+
+[Tool Calling 初始记录](changes/tool-calling-artifacts.md)、[Conversation 独立策略](changes/compressor-repair-session.md)及其固定配对保留各自的版本意义。完整宿主变更由 OpenSpec 承接；本地执行材料在 `docs/.temp/`。

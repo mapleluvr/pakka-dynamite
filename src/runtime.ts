@@ -24,12 +24,7 @@ import {
 	selectAppliedBlocks,
 	type ProjectionOutcome,
 } from "./projection.ts";
-import {
-	type ContextUsageLike,
-	evaluateTrigger,
-	type QueueTarget,
-	selectTriggerTargets,
-} from "./queue.ts";
+import { type ContextUsageLike, evaluateTrigger, type QueueTarget, selectTriggerTargets } from "./queue.ts";
 import {
 	activeCoverageBlocks,
 	appliedCommittedBlocks,
@@ -52,7 +47,15 @@ import {
 	totalUsage,
 } from "./store.ts";
 import { makeSummarizer } from "./summarizer.ts";
-import type { HostBase, HostView, RuntimeFrame, RuntimeLifecycle, CompressionJob, CompressionScope, ProjectionResult } from "./ports.ts";
+import type {
+	HostBase,
+	HostView,
+	RuntimeFrame,
+	RuntimeLifecycle,
+	CompressionJob,
+	CompressionScope,
+	ProjectionResult,
+} from "./ports.ts";
 export type { HostBase, HostView } from "./ports.ts";
 import type { TagTarget } from "./tags.ts";
 import {
@@ -85,6 +88,7 @@ export type CompressionTrigger = CompressionModelAttempt & {
 };
 
 type FixedWindowPlan = {
+	scope?: CompressionScope;
 	window: CompressionWindow;
 	stepRange: { from: number; to: number };
 	context?: SummaryContext;
@@ -106,9 +110,14 @@ export type CompressionStarter = (
 
 export type FlushResult = { ok: boolean; message: string };
 export type ArtifactView = Readonly<{
-	blockId: number; runId: string; sourceEntryIds: readonly string[]; contextEntryIds: readonly string[];
-	sourceContentVersions: readonly string[]; contextContentVersions: readonly string[];
-	sourceFingerprint?: string; contextFingerprint?: string;
+	blockId: number;
+	runId: string;
+	sourceEntryIds: readonly string[];
+	contextEntryIds: readonly string[];
+	sourceContentVersions: readonly string[];
+	contextContentVersions: readonly string[];
+	sourceFingerprint?: string;
+	contextFingerprint?: string;
 	sourceStatus: "current" | "stale";
 	artifacts: import("./artifacts.ts").CompactionArtifacts;
 }>;
@@ -161,21 +170,22 @@ export class DynamiteRuntime {
 	readonly #base: HostBase;
 	readonly #stop = new AbortController();
 	readonly #storageFaults = new Map<string, string>();
-	readonly #blockJobs = new Map<string, { job: CompressionJob; scope: CompressionScope; lifecycle: RuntimeLifecycle }>();
+	readonly #blockJobs = new Map<
+		string,
+		{
+			job: CompressionJob;
+			scope: CompressionScope;
+			lifecycle: RuntimeLifecycle;
+		}
+	>();
 	/** Set by the host's session-shutdown hook; see `shutdown()`. */
 	#shutDown = false;
 	/** Store paths with a compression run in flight (one run per session). */
 	readonly #inFlight = new Set<string>();
 	/** Failed windows retain their original ranges and messages across hook retries. */
-	readonly #pendingCompressionPlans = new Map<
-		string,
-		FixedWindowPlan[]
-	>();
+	readonly #pendingCompressionPlans = new Map<string, FixedWindowPlan[]>();
 	/** Retry gate per store path (see `windowGate`). */
-	readonly #attempts = new Map<
-		string,
-		{ signature: string; count: number; retryAfterMs: number }
-	>();
+	readonly #attempts = new Map<string, { signature: string; count: number; retryAfterMs: number }>();
 
 	constructor(base: HostBase) {
 		this.#base = base;
@@ -244,38 +254,80 @@ export class DynamiteRuntime {
 	async projection(view: HostView): Promise<ProjectionResult> {
 		const config = this.config(view);
 		let snapshot = await this.#snapshot(view, config);
-		if (!config.enabled) return { status: "disabled", basis: snapshot.frame.basis, artifactVersion: snapshot.frame.artifacts.version, entryPatches: [], summaryRanges: [] };
+		if (!config.enabled)
+			return {
+				status: "disabled",
+				basis: snapshot.frame.basis,
+				artifactVersion: snapshot.frame.artifacts.version,
+				entryPatches: [],
+				summaryRanges: [],
+			};
 		const survey = surveyFor(snapshot, committedBlocks(snapshot));
-		const decision = evaluateTrigger({ usage: snapshot.frame.usage, occupancy: config.threshold, queuedTokens: survey.queuedTokens, queueThresholdTokens: config.queueThresholdTokens });
+		const decision = evaluateTrigger({
+			usage: snapshot.frame.usage,
+			occupancy: config.threshold,
+			queuedTokens: survey.queuedTokens,
+			queueThresholdTokens: config.queueThresholdTokens,
+		});
 		if (decision.trigger) {
 			const committed = await this.#commitTrigger(view, snapshot, decision.cause, survey);
-			if (committed.changed) snapshot = await this.#afterTrigger(view, config, snapshot, committed.artifactVersion!);
+			if (committed.changed)
+				snapshot = await this.#afterTrigger(view, config, snapshot, committed.artifactVersion!);
 		}
 		return this.#makeProjection(snapshot);
 	}
 
 	async #makeProjection(snapshot: Snapshot): Promise<ProjectionResult> {
 		const state = projectionState(snapshot);
-		const { applied } = selectAppliedBlocks(state.committedBlocks, snapshot.visible, snapshot.visibleIds, snapshot.protectedIds, snapshot.boundaryIds);
+		const { applied } = selectAppliedBlocks(
+			state.committedBlocks,
+			snapshot.visible,
+			snapshot.visibleIds,
+			snapshot.protectedIds,
+			snapshot.boundaryIds,
+		);
 		const summaryRanges = await this.#summaryRanges(snapshot, applied);
 		const covered = coveredEntryIds(applied);
 		const entryPatches: ProjectionResult["entryPatches"] = [];
 		for (const entry of snapshot.visible) {
 			if (entry.boundary || covered.has(entry.entryId) || entry.ordinal === undefined) continue;
-			const projected = project({ messages: entry.messages, visible: [entry], state: { ...state, committedBlocks: [] }, protectedIds: snapshot.protectedIds, boundaryIds: snapshot.boundaryIds });
-			entryPatches.push({ entryId: entry.entryId, messages: projected.messages });
+			const projected = project({
+				messages: entry.messages,
+				visible: [entry],
+				state: { ...state, committedBlocks: [] },
+				protectedIds: snapshot.protectedIds,
+				boundaryIds: snapshot.boundaryIds,
+			});
+			entryPatches.push({
+				entryId: entry.entryId,
+				messages: projected.messages,
+			});
 		}
 		this.#stop.signal.throwIfAborted();
-		return { status: "ready", basis: snapshot.frame.basis, artifactVersion: snapshot.frame.artifacts.version, entryPatches, summaryRanges };
+		return {
+			status: "ready",
+			basis: snapshot.frame.basis,
+			artifactVersion: snapshot.frame.artifacts.version,
+			entryPatches,
+			summaryRanges,
+		};
 	}
 
-	async #summaryRanges(snapshot: Snapshot, blocks: readonly { blockId: number }[]): Promise<ProjectionResult["summaryRanges"]> {
+	async #summaryRanges(
+		snapshot: Snapshot,
+		blocks: readonly { blockId: number }[],
+	): Promise<ProjectionResult["summaryRanges"]> {
 		const state = projectionState(snapshot);
 		const summaryRanges: ProjectionResult["summaryRanges"] = [];
 		for (const block of blocks) {
 			const record = snapshot.state.blocks.get(block.blockId)!;
-			if (!record.sourceFingerprint || record.sourceContentVersions?.length !== record.originalBlockIds.length ||
-				((record.contextEntryIds?.length ?? 0) > 0 && (!record.contextFingerprint || record.contextContentVersions?.length !== record.contextEntryIds!.length))) {
+			if (
+				!record.sourceFingerprint ||
+				record.sourceContentVersions?.length !== record.originalBlockIds.length ||
+				((record.contextEntryIds?.length ?? 0) > 0 &&
+					(!record.contextFingerprint ||
+						record.contextContentVersions?.length !== record.contextEntryIds!.length))
+			) {
 				const error = "unknown storage: block lacks complete source/previous-context content proof";
 				this.#storageFaults.set(snapshot.path, error);
 				throw new Error(error);
@@ -284,23 +336,60 @@ export class DynamiteRuntime {
 			let authority = this.#blockJobs.get(key);
 			if (!authority) {
 				const run = snapshot.state.runs.find((item) => item.id === record.runId);
-				const targetMessages = snapshot.visible.filter((entry) => record.originalBlockIds.includes(entry.entryId)).flatMap((entry) => entry.messages);
-				const contextMessages = (record.contextEntryIds ?? []).flatMap((id) => snapshot.visible.find((entry) => entry.entryId === id)?.messages ?? []);
-				const scope: CompressionScope = { planId: run?.planId ?? record.runId, basis: snapshot.frame.basis, sessionId: snapshot.identity.sessionId,
-					targetEntryIds: [...record.originalBlockIds], contextEntryIds: [...(record.contextEntryIds ?? [])], targetFingerprint: record.sourceFingerprint, contextFingerprint: record.contextFingerprint,
-					targetContentVersions: [...(record.sourceContentVersions ?? [])], contextContentVersions: [...(record.contextContentVersions ?? [])],
-					targetMessages, contextMessages, stepRange: run?.stepRange ?? { from: snapshot.stepByEntry.get(record.originalBlockIds[0]) ?? 0, to: snapshot.stepByEntry.get(record.originalBlockIds.at(-1)!) ?? 0 },
-					contextStepRange: run?.contextStepRange, anchorEntryId: snapshot.visible[snapshot.visible.findIndex((entry) => entry.entryId === record.originalBlockIds.at(-1)) + 1]?.entryId ?? "",
-					models: [], maxAttempts: 1 };
-				authority = { job: await this.#base.ports.createJob(scope), scope, lifecycle: { ...snapshot.frame.lifecycle } };
+				const targetMessages = snapshot.visible
+					.filter((entry) => record.originalBlockIds.includes(entry.entryId))
+					.flatMap((entry) => entry.messages);
+				const contextMessages = (record.contextEntryIds ?? []).flatMap(
+					(id) => snapshot.visible.find((entry) => entry.entryId === id)?.messages ?? [],
+				);
+				const scope: CompressionScope = {
+					planId: run?.planId ?? record.runId,
+					basis: snapshot.frame.basis,
+					sessionId: snapshot.identity.sessionId,
+					targetEntryIds: [...record.originalBlockIds],
+					contextEntryIds: [...(record.contextEntryIds ?? [])],
+					targetFingerprint: record.sourceFingerprint,
+					contextFingerprint: record.contextFingerprint,
+					targetContentVersions: [...(record.sourceContentVersions ?? [])],
+					contextContentVersions: [...(record.contextContentVersions ?? [])],
+					targetMessages,
+					contextMessages,
+					stepRange: run?.stepRange ?? {
+						from: snapshot.stepByEntry.get(record.originalBlockIds[0]) ?? 0,
+						to: snapshot.stepByEntry.get(record.originalBlockIds.at(-1)!) ?? 0,
+					},
+					contextStepRange: run?.contextStepRange,
+					anchorEntryId:
+						snapshot.visible[
+							snapshot.visible.findIndex((entry) => entry.entryId === record.originalBlockIds.at(-1)) + 1
+						]?.entryId ?? "",
+					models: [],
+					maxAttempts: 1,
+				};
+				authority = {
+					job: await this.#base.ports.createJob(scope),
+					scope,
+					lifecycle: { ...snapshot.frame.lifecycle },
+				};
 				this.#blockJobs.set(key, authority);
 			}
-			if (authority.lifecycle.generation !== snapshot.frame.lifecycle.generation || authority.lifecycle.navigation !== snapshot.frame.lifecycle.navigation || authority.lifecycle.owner !== snapshot.frame.lifecycle.owner)
+			if (
+				authority.lifecycle.generation !== snapshot.frame.lifecycle.generation ||
+				authority.lifecycle.navigation !== snapshot.frame.lifecycle.navigation ||
+				authority.lifecycle.owner !== snapshot.frame.lifecycle.owner
+			)
 				throw new Error("completed block lifecycle changed; old authority cannot be refreshed");
 			await authority.job.check();
 			authority.job.signal.throwIfAborted();
 			this.#stop.signal.throwIfAborted();
-			summaryRanges.push({ sourceEntryIds: [...record.originalBlockIds], text: state.reducedBlocks.has(record.blockId) ? undefined : `[Compaction:${record.blockId}]\n${record.text}`, job: authority.job, scope: authority.scope });
+			summaryRanges.push({
+				sourceEntryIds: [...record.originalBlockIds],
+				text: state.reducedBlocks.has(record.blockId)
+					? undefined
+					: `[Compaction:${record.blockId}]\n${record.text}`,
+				job: authority.job,
+				scope: authority.scope,
+			});
 		}
 		return summaryRanges;
 	}
@@ -314,9 +403,7 @@ export class DynamiteRuntime {
 		view: HostView,
 	): Promise<QueueResult> {
 		const snapshot = await this.#snapshot(view, this.config(view));
-		const covered = coveredEntryIds(
-			projectionBlocks(appliedCommittedBlocks(snapshot)),
-		);
+		const covered = coveredEntryIds(projectionBlocks(appliedCommittedBlocks(snapshot)));
 		const accepted: QueueResult["accepted"] = [];
 		const rejected: QueueResult["rejected"] = [];
 
@@ -330,11 +417,13 @@ export class DynamiteRuntime {
 				else if (snapshot.boundaryIds.has(entryId))
 					rejected.push({
 						label,
-						reason:
-							"host summary boundary (/tree navigation or a compaction entry) is never reduced",
+						reason: "host summary boundary (/tree navigation or a compaction entry) is never reduced",
 					});
 				else if (covered.has(entryId))
-					rejected.push({ label, reason: "already covered by a compaction block" });
+					rejected.push({
+						label,
+						reason: "already covered by a compaction block",
+					});
 				// Inside the protected tail the target is accepted but does not count
 				// (docs/ctx-runtime-model.md §4): it becomes actionable once it ages out.
 				else accepted.push({ label, target: { kind: "message", entryId } });
@@ -376,6 +465,11 @@ export class DynamiteRuntime {
 		view: HostView,
 		trigger: CompressionTrigger,
 		snapshot?: Snapshot,
+		recovery?: readonly {
+			scope: CompressionScope;
+			job: CompressionJob;
+			nextAttemptIndex?: number;
+		}[],
 	): Promise<void> {
 		if (this.#shutDown) return;
 		let storePath: string | undefined;
@@ -384,19 +478,22 @@ export class DynamiteRuntime {
 			const config = this.config(view);
 			if (!config.enabled || !config.autoCompress) return;
 
-			const current = snapshot ?? await this.#snapshot(view, config);
+			const current = snapshot ?? (await this.#snapshot(view, config));
 			storePath = current.path;
 			if (this.#inFlight.has(current.path)) return;
 
-			const stepOf = (entryId: string): number =>
-				current.stepByEntry.get(entryId) ?? current.currentStep;
+			const stepOf = (entryId: string): number => current.stepByEntry.get(entryId) ?? current.currentStep;
 			const windowEntries: WindowEntry[] = current.visible.map((entry) => ({
 				entryId: entry.entryId,
 				ordinal: entry.ordinal,
 				messages: entry.messages,
 				startsStep: entry.startsStep,
 			}));
-			let plans = this.#pendingCompressionPlans.get(current.path);
+			let plans = recovery
+				? recovery.map(({ scope }) => this.#recoveryPlan(scope, current))
+				: this.#pendingCompressionPlans.get(current.path);
+			if (recovery && !this.#isCompressionPlanUsable(plans!, current))
+				throw new Error("Restored fixed compression sources are no longer usable");
 			if (plans && !this.#isCompressionPlanUsable(plans, current)) {
 				this.#pendingCompressionPlans.delete(current.path);
 				this.#attempts.delete(current.path);
@@ -404,17 +501,12 @@ export class DynamiteRuntime {
 			}
 			if (!plans) {
 				const restored = this.#restoreCompressionPlans(current, windowEntries, config);
-				plans =
-					restored && this.#isCompressionPlanUsable(restored, current)
-						? restored
-						: undefined;
+				plans = restored && this.#isCompressionPlanUsable(restored, current) ? restored : undefined;
 			}
 			if (!plans) {
 				const windows = selectCompressionWindows({
 					entries: windowEntries,
-					coveredIds: coveredEntryIds(
-						projectionBlocks(activeCoverageBlocks(current)),
-					),
+					coveredIds: coveredEntryIds(projectionBlocks(activeCoverageBlocks(current))),
 					protectedIds: current.protectedIds,
 					boundaryIds: current.boundaryIds,
 					tokensByEntry: current.tokensByEntry,
@@ -423,12 +515,7 @@ export class DynamiteRuntime {
 				});
 				plans = windows.map((window) => {
 					const steps = window.entryIds.map(stepOf);
-					const context = this.#previousContext(
-						windowEntries,
-						window,
-						config,
-						stepOf,
-					);
+					const context = this.#previousContext(windowEntries, window, config, stepOf);
 					return {
 						window,
 						stepRange: { from: steps[0], to: steps[steps.length - 1] },
@@ -436,17 +523,13 @@ export class DynamiteRuntime {
 						targetContentVersions: this.#contentVersions(current, window.entryIds),
 						contextContentVersions: this.#contentVersions(current, context?.entryIds ?? []),
 						windowFingerprint: contentFingerprint(windowMessages(window)),
-						contextFingerprint: context
-							? contentFingerprint(context.messages)
-							: undefined,
+						contextFingerprint: context ? contentFingerprint(context.messages) : undefined,
 					};
 				});
 			}
 			if (plans.length === 0) return;
 
-			const signature = plans
-				.map((plan) => plan.window.entryIds.join(","))
-				.join(";");
+			const signature = plans.map((plan) => plan.window.entryIds.join(",")).join(";");
 			const gate = this.#windowGate(current.path, signature);
 			if (!gate.run) {
 				this.#notifyThrottled(
@@ -474,118 +557,182 @@ export class DynamiteRuntime {
 			};
 
 			try {
-			for (const plan of plans) {
+				for (const plan of plans) {
+					this.#checkBatch(trigger, config);
+					const live = await this.#snapshot(view, config);
+					this.#checkLifecycle(current, live);
+					this.#checkBatch(trigger, config);
+					if (!this.#isCompressionPlanUsable([plan], live)) return;
+					const { window, stepRange, context } = plan;
+					const scope = plan.scope ?? this.#compressionScope(plan, live, models, attemptsPerModel);
+					const job =
+						recovery?.find((item) => item.scope.planId === scope.planId)?.job ??
+						(await this.#base.ports.createJob(scope));
+					if (job.handlesCorrections && models.length !== 1)
+						throw new Error("A native correction job requires one fixed compression model");
+					const runPlan = async () => {
+						const outerAttempts = job.handlesCorrections ? 1 : attemptsPerModel;
 
-				this.#checkBatch(trigger, config);
-				const live = await this.#snapshot(view, config);
-				this.#checkLifecycle(current, live);
-				this.#checkBatch(trigger, config);
-				if (!this.#isCompressionPlanUsable([plan], live)) return;
-				const { window, stepRange, context } = plan;
-				const scope = this.#compressionScope(plan, live, models, attemptsPerModel);
-				const job = await this.#base.ports.createJob(scope);
-				if (job.handlesCorrections && models.length !== 1) throw new Error("A native correction job requires one fixed compression model");
-				const runPlan = async () => {
-				const outerAttempts = job.handlesCorrections ? 1 : attemptsPerModel;
-
-				this.#checkBatch(trigger, config);
-				let accepted = false;
-				let finalOutcome: CompressionOutcome | undefined;
-				let attemptIndex = 0;
-
-				for (const candidate of models) {
-					for (let attempt = 0; attempt < outerAttempts; attempt += 1) {
-						await job.check();
 						this.#checkBatch(trigger, config);
-						const before = await this.#snapshot(view, config);
-						this.#checkLifecycle(current, before);
-						await job.check();
-						this.#checkBatch(trigger, config);
-						if (!this.#isCompressionPlanUsable([plan], before)) return false;
+						let accepted = false;
+						let finalOutcome: CompressionOutcome | undefined;
+						let attemptIndex = 0;
 
-						const signal = AbortSignal.any([this.#stop.signal, job.signal, AbortSignal.timeout(COMPRESSION_TIMEOUT_MS), ...(trigger.signal ? [trigger.signal] : [])]);
-						signal.throwIfAborted();
-						let outcome = await compressWindow({
-							format: config.compressionFormat,
-							planId: scope.planId,
-							attemptIndex: ++attemptIndex,
-							targetContentVersions: scope.targetContentVersions,
-							contextContentVersions: scope.contextContentVersions,
-							window,
-							summarizer: makeSummarizer({ model: candidate.model, thinkingLevel: config.compressionThinkingLevel, infer: (request) => job.infer(request) }),
-							instructions: config.compressionInstructions,
-							blockId: this.#nextBlockId(before),
-							stepRange,
-							maxTokens: config.compressionMaxOutputTokens || undefined,
-							context,
-							atHostEntryId: before.leafId,
-							model: candidate.model,
-							now: () => this.#now(),
-							signal,
-						});
-						finalOutcome = outcome;
-						try {
-							const usable = await adopt(async () => {
-							signal.throwIfAborted();
+						for (const [modelIndex, candidate] of models.entries()) {
+							for (let attempt = 0; attempt < outerAttempts; attempt += 1) {
+								const ordinal = modelIndex * outerAttempts + attempt;
+								if (
+									ordinal <
+									(recovery?.find((work) => work.scope.planId === scope.planId)?.nextAttemptIndex ?? 0)
+								)
+									continue;
+								attemptIndex = ordinal + 1;
+								await job.check();
+								this.#checkBatch(trigger, config);
+								const before = await this.#snapshot(view, config);
+								this.#checkLifecycle(current, before);
+								await job.check();
+								this.#checkBatch(trigger, config);
+								if (!this.#isCompressionPlanUsable([plan], before)) return false;
 
-							await job.check();
-							this.#checkBatch(trigger, config);
-							const completion = await this.#snapshot(view, config, current.path);
-							this.#checkLifecycle(current, completion);
-							await job.check();
-							this.#checkBatch(trigger, config);
-							signal.throwIfAborted();
-							// No receipt is not proof of a denied call or a rollback. Keep all
-							// host reservations/unknown state; never fabricate adoption authority.
-							if (job.requiresAttemptReceipt && !outcome.attemptId)
-								throw new Error("Host inference has no attempt receipt; outcome adoption unavailable");
-							const usable = this.#isCompressionPlanUsable([plan], completion);
-							const blockId = this.#nextBlockId(completion);
-							if (usable && outcome.status === "ok") {
-								outcome = { ...outcome, run: { ...outcome.run, blockId }, block: { ...outcome.block, blockId } };
+								const signal = AbortSignal.any([
+									this.#stop.signal,
+									job.signal,
+									AbortSignal.timeout(COMPRESSION_TIMEOUT_MS),
+									...(trigger.signal ? [trigger.signal] : []),
+								]);
+								signal.throwIfAborted();
+								let outcome = await compressWindow({
+									format: config.compressionFormat,
+									planId: scope.planId,
+									attemptIndex,
+									targetContentVersions: scope.targetContentVersions,
+									contextContentVersions: scope.contextContentVersions,
+									window,
+									summarizer: makeSummarizer({
+										model: candidate.model,
+										thinkingLevel: config.compressionThinkingLevel,
+										infer: (request) => job.infer(request),
+									}),
+									instructions: config.compressionInstructions,
+									blockId: scope.inputBlockId ?? this.#nextBlockId(before),
+									stepRange,
+									maxTokens: config.compressionMaxOutputTokens || undefined,
+									context,
+									atHostEntryId: before.leafId,
+									model: candidate.model,
+									now: () => this.#now(),
+									signal,
+								});
 								finalOutcome = outcome;
-							}
-							const records: StoreRecord[] = usable
-								? (outcome.status === "ok" ? [outcome.run, outcome.block] : [outcome.run])
+								try {
+									const usable = await adopt(async () => {
+										signal.throwIfAborted();
 
-								: [{ ...outcome.run, atHostEntryId: null, outcome: "superseded" }];
-							await this.#write(completion, records, job, outcome.attemptId ? [outcome.attemptId] : undefined);
-							if (usable && outcome.status === "ok") {
-								this.#blockJobs.set(`${completion.path}:${blockId}`, { job, scope, lifecycle: { ...completion.frame.lifecycle } });
+										await job.check();
+										this.#checkBatch(trigger, config);
+										const completion = await this.#snapshot(view, config, current.path);
+										this.#checkLifecycle(current, completion);
+										await job.check();
+										this.#checkBatch(trigger, config);
+										signal.throwIfAborted();
+										// No receipt is not proof of a denied call or a rollback. Keep all
+										// host reservations/unknown state; never fabricate adoption authority.
+										if (job.requiresAttemptReceipt && !outcome.attemptId)
+											throw new Error("Host inference has no attempt receipt; outcome adoption unavailable");
+										const usable = this.#isCompressionPlanUsable([plan], completion);
+										const blockId = this.#nextBlockId(completion);
+										if (usable && outcome.status === "ok") {
+											outcome = {
+												...outcome,
+												run: { ...outcome.run, blockId },
+												block: { ...outcome.block, blockId },
+											};
+											finalOutcome = outcome;
+										}
+										const records: StoreRecord[] = usable
+											? outcome.status === "ok"
+												? [outcome.run, outcome.block]
+												: [outcome.run]
+											: [
+													{
+														...outcome.run,
+														atHostEntryId: null,
+														outcome: "superseded",
+													},
+												];
+										const checkpoint = {
+											stage:
+												usable &&
+												outcome.status !== "ok" &&
+												!job.handlesCorrections &&
+												attemptIndex < scope.maxAttempts
+													? ("ready" as const)
+													: ("finished" as const),
+											state: {
+												schema: "dynamite.retry-checkpoint.v1" as const,
+												nextAttemptIndex: attemptIndex,
+											},
+										};
+										await this.#write(
+											completion,
+											records,
+											job,
+											outcome.attemptId ? [outcome.attemptId] : undefined,
+											checkpoint,
+										);
+										if (usable && outcome.status === "ok") {
+											this.#blockJobs.set(`${completion.path}:${blockId}`, {
+												job,
+												scope,
+												lifecycle: { ...completion.frame.lifecycle },
+											});
 
-								accepted = true;
-								this.#notifyThrottled(view, `Compaction:${blockId} ready (${window.entryIds.length} entries, steps ${stepRange.from}-${stepRange.to}); commits at the next trigger`, "info");
+											accepted = true;
+											this.#notifyThrottled(
+												view,
+												`Compaction:${blockId} ready (${window.entryIds.length} entries, steps ${stepRange.from}-${stepRange.to}); commits at the next trigger`,
+												"info",
+											);
+										}
+										return usable;
+									});
+									if (!usable) return false;
+									if (accepted) break;
+								} catch (error) {
+									await this.#audit(outcome, scope, describeError(error));
+									throw error;
+								}
 							}
-							return usable;
-							});
-							if (!usable) return false;
 							if (accepted) break;
-						} catch (error) {
-
-							await this.#audit(outcome, scope, describeError(error));
-							throw error;
 						}
-					}
-					if (accepted) break;
-				}
 
-				if (!accepted) {
-					failedPlans.push(plan);
-					const detail = finalOutcome?.status === "rejected" ? finalOutcome.reason : finalOutcome?.status === "failed" ? finalOutcome.error : "no compression model is available";
-					this.#notifyThrottled(view, `compression failed (steps ${stepRange.from}-${stepRange.to}) after retry/fallback chain: ${detail}`, "error");
+						if (!accepted) {
+							failedPlans.push(plan);
+							const detail =
+								finalOutcome?.status === "rejected"
+									? finalOutcome.reason
+									: finalOutcome?.status === "failed"
+										? finalOutcome.error
+										: "no compression model is available";
+							this.#notifyThrottled(
+								view,
+								`compression failed (steps ${stepRange.from}-${stepRange.to}) after retry/fallback chain: ${detail}`,
+								"error",
+							);
+						}
+					};
+					if (job.handlesCorrections) {
+						const work = runPlan();
+						// Observe immediately while subsequent source jobs are still being admitted.
+						void work.catch(() => {});
+						nativeWork.push(work);
+					} else if ((await runPlan()) === false) return;
 				}
-				};
-				if (job.handlesCorrections) {
-					const work = runPlan();
-					// Observe immediately while subsequent source jobs are still being admitted.
-					void work.catch(() => {});
-					nativeWork.push(work);
-				} else if (await runPlan() === false) return;
-			}
 			} finally {
 				// Drain every started native job before releasing the batch slot, even if later planning fails.
 				const settled = await Promise.allSettled(nativeWork);
-				const failed = settled.find(result => result.status === "rejected");
+				const failed = settled.find((result) => result.status === "rejected");
 				if (failed?.status === "rejected") throw failed.reason;
 			}
 
@@ -596,14 +743,58 @@ export class DynamiteRuntime {
 				this.#attempts.delete(current.path);
 			}
 		} catch (error) {
-			this.#notifyThrottled(
-				view,
-				`compression crashed: ${describeError(error)}`,
-				"error",
-			);
+			this.#notifyThrottled(view, `compression crashed: ${describeError(error)}`, "error");
 		} finally {
 			if (ownsSlot && storePath) this.#inFlight.delete(storePath);
 		}
+	}
+
+	#recoveryPlan(scope: CompressionScope, snapshot: Snapshot): FixedWindowPlan {
+		const locate = (ids: readonly string[]) =>
+			ids.map((id) => {
+				const entry = snapshot.visible.find((entry) => entry.entryId === id);
+				if (!entry) throw new Error("Persisted source entry unavailable");
+				return entry;
+			});
+		const entries = locate(scope.targetEntryIds),
+			contexts = locate(scope.contextEntryIds);
+		const index = snapshot.visible.findIndex((entry) => entry.entryId === scope.targetEntryIds.at(-1));
+		if (snapshot.visible[index + 1]?.entryId !== scope.anchorEntryId)
+			throw new Error("Persisted compression anchor changed");
+		const tokens = entries.reduce((sum, entry) => sum + (snapshot.tokensByEntry.get(entry.entryId) ?? 0), 0);
+		const window: CompressionWindow = {
+			entries,
+			entryIds: [...scope.targetEntryIds],
+			anchorEntryId: scope.anchorEntryId,
+			tokens,
+			fromOrdinal: entries[0].ordinal ?? scope.stepRange.from,
+			toOrdinal: entries.at(-1)!.ordinal ?? scope.stepRange.to,
+			oversized: tokens > this.config().compressionMaxWindowTokens,
+		};
+		const context: SummaryContext | undefined = contexts.length
+			? {
+					entryIds: [...scope.contextEntryIds],
+					messages: contexts.flatMap((entry) => entry.messages),
+					stepRange: scope.contextStepRange ?? {
+						from: contexts[0].ordinal ?? 0,
+						to: contexts.at(-1)!.ordinal ?? 0,
+					},
+					sourceEntries: contexts.map((entry) => ({
+						entryId: entry.entryId,
+						messages: entry.messages,
+					})),
+				}
+			: undefined;
+		return {
+			scope,
+			window,
+			context,
+			stepRange: scope.stepRange,
+			targetContentVersions: [...scope.targetContentVersions],
+			contextContentVersions: [...scope.contextContentVersions],
+			windowFingerprint: scope.targetFingerprint,
+			contextFingerprint: scope.contextFingerprint,
+		};
 	}
 
 	#contentVersions(snapshot: Snapshot, ids: readonly string[]): string[] {
@@ -615,104 +806,137 @@ export class DynamiteRuntime {
 	}
 
 	#checkLifecycle(initial: Snapshot, current: Snapshot): void {
-		const left = initial.frame.lifecycle, right = current.frame.lifecycle;
-		if (initial.path !== current.path || initial.identity.sessionId !== current.identity.sessionId ||
-			left.generation !== right.generation || left.navigation !== right.navigation || left.owner !== right.owner)
+		const left = initial.frame.lifecycle,
+			right = current.frame.lifecycle;
+		if (
+			initial.path !== current.path ||
+			initial.identity.sessionId !== current.identity.sessionId ||
+			left.generation !== right.generation ||
+			left.navigation !== right.navigation ||
+			left.owner !== right.owner
+		)
 			throw new Error("compression lifecycle changed");
 	}
 
 	#checkBatch(trigger: CompressionTrigger, config: DynamiteConfig): void {
 		this.#stop.signal.throwIfAborted();
 		trigger.signal?.throwIfAborted();
-		if (JSON.stringify(this.config()) !== JSON.stringify(config)) throw new Error("compression configuration changed");
+		if (JSON.stringify(this.config()) !== JSON.stringify(config))
+			throw new Error("compression configuration changed");
 	}
 
-	#compressionScope(plan: FixedWindowPlan, snapshot: Snapshot, models: readonly CompressionModelAttempt[], attemptsPerModel: number): CompressionScope {
+	#compressionScope(
+		plan: FixedWindowPlan,
+		snapshot: Snapshot,
+		models: readonly CompressionModelAttempt[],
+		attemptsPerModel: number,
+	): CompressionScope {
 		return {
-			planId: newRecordId(), basis: snapshot.frame.basis, sessionId: snapshot.identity.sessionId,
-			targetEntryIds: [...plan.window.entryIds], contextEntryIds: [...(plan.context?.entryIds ?? [])],
+			planId: newRecordId(),
+			inputBlockId: this.#nextBlockId(snapshot),
+			basis: snapshot.frame.basis,
+			sessionId: snapshot.identity.sessionId,
+			targetEntryIds: [...plan.window.entryIds],
+			contextEntryIds: [...(plan.context?.entryIds ?? [])],
 			targetFingerprint: contentFingerprint(windowMessages(plan.window)),
-			targetContentVersions: [...(plan.targetContentVersions ?? this.#contentVersions(snapshot, plan.window.entryIds))],
-			contextContentVersions: [...(plan.contextContentVersions ?? this.#contentVersions(snapshot, plan.context?.entryIds ?? []))],
+			targetContentVersions: [
+				...(plan.targetContentVersions ?? this.#contentVersions(snapshot, plan.window.entryIds)),
+			],
+			contextContentVersions: [
+				...(plan.contextContentVersions ?? this.#contentVersions(snapshot, plan.context?.entryIds ?? [])),
+			],
 			contextFingerprint: plan.context ? contentFingerprint(plan.context.messages) : undefined,
-			anchorEntryId: plan.window.anchorEntryId, stepRange: { ...plan.stepRange }, contextStepRange: plan.context?.stepRange,
-			targetMessages: structuredClone(windowMessages(plan.window)), contextMessages: structuredClone(plan.context?.messages ?? []),
-			models: models.map(({ model }) => ({ ...model })), maxAttempts: models.length * attemptsPerModel,
+			anchorEntryId: plan.window.anchorEntryId,
+			stepRange: { ...plan.stepRange },
+			contextStepRange: plan.context?.stepRange,
+			targetMessages: structuredClone(windowMessages(plan.window)),
+			contextMessages: structuredClone(plan.context?.messages ?? []),
+			models: models.map(({ model }) => ({ ...model })),
+			maxAttempts: models.length * attemptsPerModel,
 		};
 	}
 
 	async #audit(outcome: CompressionOutcome, scope: CompressionScope, reason: string): Promise<void> {
-		try { await this.#base.ports.audit?.(outcome, scope, reason); } catch { /* Host audit failure never grants active authority. */ }
+		try {
+			await this.#base.ports.audit?.(outcome, scope, reason);
+		} catch {
+			/* Host audit failure never grants active authority. */
+		}
 	}
 
 	/** Whether a cached plan still describes the current canonical projection. */
-	#isCompressionPlanUsable(
-		plans: readonly FixedWindowPlan[],
-		snapshot: Snapshot,
-	): boolean {
-		const visibleById = new Map(
-			snapshot.visible.map((entry, index) => [entry.entryId, { entry, index }]),
-		);
-		return plans.every(({ window, context, windowFingerprint, contextFingerprint, targetContentVersions, contextContentVersions }) => {
-			if (!blockReadiness({ blockId: 0, originalBlockIds: window.entryIds, text: "", verified: true, sourceContentVersions: targetContentVersions, contextContentVersions, contextEntryIds: context?.entryIds }, snapshot.visibleIds, snapshot.protectedIds, snapshot.boundaryIds, snapshot.visible).ready) return false;
-			const resolved = window.entries.map((entry) => visibleById.get(entry.entryId));
-			if (resolved.some((item) => item === undefined)) return false;
-			const located = resolved as { entry: (typeof window.entries)[number]; index: number }[];
-			if (
-				located.some(
-					(item, index) =>
-						index > 0 && item.index !== located[index - 1].index + 1,
+	#isCompressionPlanUsable(plans: readonly FixedWindowPlan[], snapshot: Snapshot): boolean {
+		const visibleById = new Map(snapshot.visible.map((entry, index) => [entry.entryId, { entry, index }]));
+		return plans.every(
+			({
+				window,
+				context,
+				windowFingerprint,
+				contextFingerprint,
+				targetContentVersions,
+				contextContentVersions,
+			}) => {
+				if (
+					!blockReadiness(
+						{
+							blockId: 0,
+							originalBlockIds: window.entryIds,
+							text: "",
+							verified: true,
+							sourceContentVersions: targetContentVersions,
+							contextContentVersions,
+							contextEntryIds: context?.entryIds,
+						},
+						snapshot.visibleIds,
+						snapshot.protectedIds,
+						snapshot.boundaryIds,
+						snapshot.visible,
+					).ready
 				)
-			)
-				return false;
-			const currentWindowMessages = located.flatMap(({ entry }) => entry.messages);
-			if (
-				windowFingerprint &&
-				contentFingerprint(currentWindowMessages) !== windowFingerprint
-			)
-				return false;
-			const windowMatches = located.every(({ entry: current }, index) => {
-				const expected = window.entries[index];
-				return (
-					current.messages.length === expected.messages.length &&
-					current.messages.every((message, messageIndex) =>
-						sameMessage(message, expected.messages[messageIndex]),
+					return false;
+				const resolved = window.entries.map((entry) => visibleById.get(entry.entryId));
+				if (resolved.some((item) => item === undefined)) return false;
+				const located = resolved as {
+					entry: (typeof window.entries)[number];
+					index: number;
+				}[];
+				if (located.some((item, index) => index > 0 && item.index !== located[index - 1].index + 1))
+					return false;
+				const currentWindowMessages = located.flatMap(({ entry }) => entry.messages);
+				if (windowFingerprint && contentFingerprint(currentWindowMessages) !== windowFingerprint)
+					return false;
+				const windowMatches = located.every(({ entry: current }, index) => {
+					const expected = window.entries[index];
+					return (
+						current.messages.length === expected.messages.length &&
+						current.messages.every((message, messageIndex) =>
+							sameMessage(message, expected.messages[messageIndex]),
+						)
+					);
+				});
+				if (!windowMatches) return false;
+				if (!context?.entryIds) return true;
+				const contextResolved = context.entryIds.map((entryId) => visibleById.get(entryId));
+				if (contextResolved.some((item) => item === undefined)) return false;
+				const contextLocated = contextResolved as {
+					entry: (typeof window.entries)[number];
+					index: number;
+				}[];
+				if (
+					contextLocated.some(
+						(item, index) => index > 0 && item.index !== contextLocated[index - 1].index + 1,
 					)
+				)
+					return false;
+				const currentContextMessages = contextLocated.flatMap(({ entry }) => entry.messages);
+				if (contextFingerprint && contentFingerprint(currentContextMessages) !== contextFingerprint)
+					return false;
+				return (
+					currentContextMessages.length === context.messages.length &&
+					currentContextMessages.every((message, index) => sameMessage(message, context.messages[index]))
 				);
-			});
-			if (!windowMatches) return false;
-			if (!context?.entryIds) return true;
-			const contextResolved = context.entryIds.map((entryId) =>
-				visibleById.get(entryId),
-			);
-			if (contextResolved.some((item) => item === undefined)) return false;
-			const contextLocated = contextResolved as {
-				entry: (typeof window.entries)[number];
-				index: number;
-			}[];
-			if (
-				contextLocated.some(
-					(item, index) =>
-						index > 0 &&
-						item.index !== contextLocated[index - 1].index + 1,
-				)
-			)
-				return false;
-			const currentContextMessages = contextLocated.flatMap(
-				({ entry }) => entry.messages,
-			);
-			if (
-				contextFingerprint &&
-				contentFingerprint(currentContextMessages) !== contextFingerprint
-			)
-				return false;
-			return (
-				currentContextMessages.length === context.messages.length &&
-				currentContextMessages.every((message, index) =>
-					sameMessage(message, context.messages[index]),
-				)
-			);
-		});
+			},
+		);
 	}
 
 	/**
@@ -728,15 +952,9 @@ export class DynamiteRuntime {
 		stepOf: (entryId: string) => number,
 	): SummaryContext | undefined {
 		if (config.compressionContextSteps <= 0) return undefined;
-		const index = entries.findIndex(
-			(entry) => entry.entryId === window.entryIds[0],
-		);
+		const index = entries.findIndex((entry) => entry.entryId === window.entryIds[0]);
 		if (index <= 0) return undefined;
-		const selection = contextStepsBefore(
-			entries,
-			index,
-			config.compressionContextSteps,
-		);
+		const selection = contextStepsBefore(entries, index, config.compressionContextSteps);
 		if (!selection) return undefined;
 		const messages = selection.entries.flatMap((entry) => entry.messages);
 		if (messages.length === 0) return undefined;
@@ -746,7 +964,10 @@ export class DynamiteRuntime {
 			messages,
 			stepRange: { from: stepOf(first), to: stepOf(last) },
 			entryIds: selection.entries.map((entry) => entry.entryId),
-			sourceEntries: selection.entries.map(entry => ({ entryId: entry.entryId, messages: entry.messages })),
+			sourceEntries: selection.entries.map((entry) => ({
+				entryId: entry.entryId,
+				messages: entry.messages,
+			})),
 		};
 	}
 
@@ -757,10 +978,7 @@ export class DynamiteRuntime {
 	 * of the free region is not recovery — only a landed block is, and that cannot
 	 * happen while the runs keep failing, so recovery has to be time-based.
 	 */
-	#windowGate(
-		storePath: string,
-		signature: string,
-	): { run: boolean; count: number; waitMs: number } {
+	#windowGate(storePath: string, signature: string): { run: boolean; count: number; waitMs: number } {
 		const now = this.#nowMs();
 		const gate = this.#attempts.get(storePath);
 		if (gate && now < gate.retryAfterMs) {
@@ -770,8 +988,7 @@ export class DynamiteRuntime {
 		this.#attempts.set(storePath, {
 			signature,
 			count,
-			retryAfterMs:
-				count >= MAX_WINDOW_ATTEMPTS ? now + WINDOW_RETRY_COOLDOWN_MS : 0,
+			retryAfterMs: count >= MAX_WINDOW_ATTEMPTS ? now + WINDOW_RETRY_COOLDOWN_MS : 0,
 		});
 		return { run: true, count, waitMs: 0 };
 	}
@@ -788,7 +1005,10 @@ export class DynamiteRuntime {
 	 * that an off-path record already used.
 	 */
 	#nextBlockId(snapshot: Snapshot): number {
-		return 1 + snapshot.records.reduce((n, record) => record.type === "block" ? Math.max(n, record.blockId) : n, 0);
+		return (
+			1 +
+			snapshot.records.reduce((n, record) => (record.type === "block" ? Math.max(n, record.blockId) : n), 0)
+		);
 	}
 
 	// -------------------------------------------------------------------- flush
@@ -815,9 +1035,7 @@ export class DynamiteRuntime {
 		if (!committed.changed) return { ok: false, message: "nothing to apply" };
 		const parts: string[] = [];
 		if (ready.length > 0)
-			parts.push(
-				`committed ${ready.map((block) => `Compaction:${block.blockId}`).join(", ")}`,
-			);
+			parts.push(`committed ${ready.map((block) => `Compaction:${block.blockId}`).join(", ")}`);
 		if (committed.reducedTargets.length > 0)
 			parts.push(`applied ${committed.reducedTargets.length} reduce item(s)`);
 		return { ok: true, message: parts.join("; ") };
@@ -841,9 +1059,7 @@ export class DynamiteRuntime {
 			`turns: current ${snapshot.currentTurn} · steps: current ${snapshot.currentStep} · compressed through step ${this.#candidateThroughStep(snapshot, committed)} · candidates cover through step ${this.#candidateThroughStep(snapshot, ready)} · compression ${this.#inFlight.has(snapshot.path) ? "in flight" : "idle"}`,
 		);
 		const committedLabel =
-			committed.length > 0
-				? ` (${committed.map((block) => block.blockId).join(",")})`
-				: "";
+			committed.length > 0 ? ` (${committed.map((block) => block.blockId).join(",")})` : "";
 		lines.push(
 			`blocks: committed ${committed.length}${committedLabel} · candidates ${ready.length} · queue ${snapshot.state.pending.length} item(s) ≈${survey.queuedTokens}/${config.queueThresholdTokens} tok`,
 		);
@@ -866,7 +1082,8 @@ export class DynamiteRuntime {
 			`ledger: ${snapshot.state.runs.length} run(s) · input ${usage.input} · output ${usage.output} · cacheRead ${usage.cacheRead} · cacheWrite ${usage.cacheWrite}`,
 		);
 		const unknownRuns = snapshot.state.runs.filter((run) => run.usageStatus !== "reported").length;
-		if (unknownRuns) lines.push(`usage: ${unknownRuns} run(s) with unknown usage; ledger totals are reported lower bounds`);
+		if (unknownRuns)
+			lines.push(`usage: ${unknownRuns} run(s) with unknown usage; ledger totals are reported lower bounds`);
 		return lines.join("\n");
 	}
 
@@ -887,15 +1104,14 @@ export class DynamiteRuntime {
 				count: committed.length,
 				throughStep: this.#candidateThroughStep(snapshot, committed),
 			},
-			queue: { count: snapshot.state.pending.length, tokens: survey.queuedTokens },
+			queue: {
+				count: snapshot.state.pending.length,
+				tokens: survey.queuedTokens,
+			},
 			compression: this.#inFlight.has(snapshot.path) ? "in flight" : "idle",
 		};
 		// Occupancy is only meaningful once the host has reported a real window.
-		if (
-			usage?.tokens !== undefined &&
-			usage.percent !== undefined &&
-			usage.contextWindow !== undefined
-		)
+		if (usage?.tokens !== undefined && usage.percent !== undefined && usage.contextWindow !== undefined)
 			status.occupancy = {
 				tokens: usage.tokens,
 				percent: usage.percent,
@@ -917,28 +1133,49 @@ export class DynamiteRuntime {
 	/** Read existing sidecars only; no job is minted and no provider is called. */
 	async artifacts(view: HostView): Promise<readonly ArtifactView[]> {
 		const snapshot = await this.#snapshot(view, this.config(view));
-		const matches = (ids: readonly string[], versions: readonly string[] | undefined, fingerprint: string | undefined) => {
-			const entries = ids.map(id => snapshot.visible.find(entry => entry.entryId === id));
-			return !!versions && versions.length === ids.length && entries.every((entry, index) => entry && entry.contentVersion === versions[index]) &&
-				(ids.length === 0 || !!fingerprint && contentFingerprint(entries.flatMap(entry => entry!.messages)) === fingerprint);
+		const matches = (
+			ids: readonly string[],
+			versions: readonly string[] | undefined,
+			fingerprint: string | undefined,
+		) => {
+			const entries = ids.map((id) => snapshot.visible.find((entry) => entry.entryId === id));
+			return (
+				!!versions &&
+				versions.length === ids.length &&
+				entries.every((entry, index) => entry && entry.contentVersion === versions[index]) &&
+				(ids.length === 0 ||
+					(!!fingerprint && contentFingerprint(entries.flatMap((entry) => entry!.messages)) === fingerprint))
+			);
 		};
-		const result: ArtifactView[] = [...snapshot.state.blocks.values()].filter(block => block.artifacts).map(block => ({
-			blockId: block.blockId, runId: block.runId, sourceEntryIds: [...block.originalBlockIds], contextEntryIds: [...(block.contextEntryIds ?? [])],
-			sourceContentVersions: [...(block.sourceContentVersions ?? [])], contextContentVersions: [...(block.contextContentVersions ?? [])],
-			sourceFingerprint: block.sourceFingerprint, contextFingerprint: block.contextFingerprint,
-			sourceStatus: matches(block.originalBlockIds, block.sourceContentVersions, block.sourceFingerprint) && matches(block.contextEntryIds ?? [], block.contextContentVersions, block.contextFingerprint) ? "current" : "stale",
-			artifacts: structuredClone(block.artifacts!),
-		}));
-		const freeze = (value: unknown): void => { if (!value || typeof value !== "object") return; for (const child of Object.values(value)) freeze(child); Object.freeze(value); };
+		const result: ArtifactView[] = [...snapshot.state.blocks.values()]
+			.filter((block) => block.artifacts)
+			.map((block) => ({
+				blockId: block.blockId,
+				runId: block.runId,
+				sourceEntryIds: [...block.originalBlockIds],
+				contextEntryIds: [...(block.contextEntryIds ?? [])],
+				sourceContentVersions: [...(block.sourceContentVersions ?? [])],
+				contextContentVersions: [...(block.contextContentVersions ?? [])],
+				sourceFingerprint: block.sourceFingerprint,
+				contextFingerprint: block.contextFingerprint,
+				sourceStatus:
+					matches(block.originalBlockIds, block.sourceContentVersions, block.sourceFingerprint) &&
+					matches(block.contextEntryIds ?? [], block.contextContentVersions, block.contextFingerprint)
+						? "current"
+						: "stale",
+				artifacts: structuredClone(block.artifacts!),
+			}));
+		const freeze = (value: unknown): void => {
+			if (!value || typeof value !== "object") return;
+			for (const child of Object.values(value)) freeze(child);
+			Object.freeze(value);
+		};
 		freeze(result);
 		return result;
 	}
 
 	/** Highest step a ready candidate would cover (0 when none). */
-	#candidateThroughStep(
-		snapshot: Snapshot,
-		blocks: readonly BlockRecord[],
-	): number {
+	#candidateThroughStep(snapshot: Snapshot, blocks: readonly BlockRecord[]): number {
 		let through = 0;
 		for (const block of blocks) {
 			for (const entryId of block.originalBlockIds) {
@@ -952,9 +1189,10 @@ export class DynamiteRuntime {
 	// ---------------------------------------------------------------- internals
 
 	config(view?: HostView): DynamiteConfig {
-		const { config, warnings } = normalizeConfig(typeof this.#base.config === "function" ? this.#base.config() : this.#base.config);
-		for (const warning of warnings)
-			if (view) this.#notifyThrottled(view, `config: ${warning}`, "warning");
+		const { config, warnings } = normalizeConfig(
+			typeof this.#base.config === "function" ? this.#base.config() : this.#base.config,
+		);
+		for (const warning of warnings) if (view) this.#notifyThrottled(view, `config: ${warning}`, "warning");
 		return config;
 	}
 
@@ -962,11 +1200,7 @@ export class DynamiteRuntime {
 		return this.#base.now ? this.#base.now() : new Date().toISOString();
 	}
 
-	#notifyThrottled(
-		view: HostView,
-		message: string,
-		level: NotifyLevel,
-	): void {
+	#notifyThrottled(view: HostView, message: string, level: NotifyLevel): void {
 		const last = this.#notifications.get(message);
 		const current = Date.now();
 		if (last !== undefined && current - last < NOTIFY_THROTTLE_MS) return;
@@ -984,17 +1218,38 @@ export class DynamiteRuntime {
 	async #snapshot(view: HostView, config: DynamiteConfig, completionKey?: string): Promise<Snapshot> {
 		if (this.#shutDown) throw new Error("Dynamite shutdown");
 		let received: RuntimeFrame;
-		try { received = await view.readFrame(); }
-		catch (error) {
-			if (completionKey) this.#storageFaults.set(completionKey, "unknown storage: unreadable completion frame: " + describeError(error));
+		try {
+			received = await view.readFrame();
+		} catch (error) {
+			if (completionKey)
+				this.#storageFaults.set(
+					completionKey,
+					"unknown storage: unreadable completion frame: " + describeError(error),
+				);
 			throw error;
 		}
 		if (this.#shutDown) throw new Error("Dynamite shutdown");
-		if (this.#storageFaults.has(received.artifacts.key)) throw new Error(this.#storageFaults.get(received.artifacts.key));
+		if (this.#storageFaults.has(received.artifacts.key))
+			throw new Error(this.#storageFaults.get(received.artifacts.key));
 		// Never clone the opaque basis. Only copy untrusted DTO data.
-		const frame = { ...received, lifecycle: structuredClone(received.lifecycle), session: structuredClone(received.session), fileEntries: structuredClone(received.fileEntries), rawMessages: structuredClone(received.rawMessages), contextEntries: structuredClone(received.contextEntries), artifacts: { ...received.artifacts, records: structuredClone(received.artifacts.records) } };
-		try { return buildSnapshot({ frame, protectedTail: config.protectedTail }); }
-		catch (error) { this.#storageFaults.set(frame.artifacts.key, describeError(error)); throw error; }
+		const frame = {
+			...received,
+			lifecycle: structuredClone(received.lifecycle),
+			session: structuredClone(received.session),
+			fileEntries: structuredClone(received.fileEntries),
+			rawMessages: structuredClone(received.rawMessages),
+			contextEntries: structuredClone(received.contextEntries),
+			artifacts: {
+				...received.artifacts,
+				records: structuredClone(received.artifacts.records),
+			},
+		};
+		try {
+			return buildSnapshot({ frame, protectedTail: config.protectedTail });
+		} catch (error) {
+			this.#storageFaults.set(frame.artifacts.key, describeError(error));
+			throw error;
+		}
 	}
 
 	#restoreCompressionPlans(
@@ -1004,9 +1259,7 @@ export class DynamiteRuntime {
 	): FixedWindowPlan[] | undefined {
 		const byId = new Map(entries.map((entry, index) => [entry.entryId, { entry, index }]));
 		const blockKeys = new Set(
-			[...snapshot.state.blocks.values()].map((block) =>
-				block.originalBlockIds.join("\u0000"),
-			),
+			[...snapshot.state.blocks.values()].map((block) => block.originalBlockIds.join("\u0000")),
 		);
 		const latest = new Map<string, RunRecord>();
 		for (const run of snapshot.state.runs) {
@@ -1035,13 +1288,7 @@ export class DynamiteRuntime {
 			const located = ids.map((id) => byId.get(id));
 			if (located.some((item) => item === undefined)) continue;
 			const resolved = located as { entry: WindowEntry; index: number }[];
-			if (
-				resolved.some(
-					(item, index) =>
-						index > 0 && item.index !== resolved[index - 1].index + 1,
-				)
-			)
-				continue;
+			if (resolved.some((item, index) => index > 0 && item.index !== resolved[index - 1].index + 1)) continue;
 			const first = resolved[0];
 			const last = resolved[resolved.length - 1];
 			const anchor = entries[last.index + 1];
@@ -1062,7 +1309,10 @@ export class DynamiteRuntime {
 						to: contextEntries[contextEntries.length - 1].ordinal ?? 0,
 					},
 					entryIds: [...run.contextEntryIds],
-					sourceEntries: contextEntries.map(entry => ({ entryId: entry.entryId, messages: entry.messages })),
+					sourceEntries: contextEntries.map((entry) => ({
+						entryId: entry.entryId,
+						messages: entry.messages,
+					})),
 				};
 			}
 
@@ -1086,21 +1336,15 @@ export class DynamiteRuntime {
 				context,
 				targetContentVersions: run.windowContentVersions,
 				contextContentVersions: run.contextContentVersions,
-				windowFingerprint:
-					run.windowFingerprint ??
-					contentFingerprint(windowMessages(restoredWindow)),
+				windowFingerprint: run.windowFingerprint ?? contentFingerprint(windowMessages(restoredWindow)),
 				contextFingerprint:
-					run.contextFingerprint ??
-					(context ? contentFingerprint(context.messages) : undefined),
+					run.contextFingerprint ?? (context ? contentFingerprint(context.messages) : undefined),
 			});
 		}
 		return plans.length > 0 ? plans : undefined;
 	}
 
-	#projectOnce(
-		snapshot: Snapshot,
-		messages: MessageLike[],
-	): ProjectionOutcome {
+	#projectOnce(snapshot: Snapshot, messages: MessageLike[]): ProjectionOutcome {
 		return project({
 			messages,
 			visible: snapshot.visible,
@@ -1111,12 +1355,30 @@ export class DynamiteRuntime {
 		});
 	}
 
-	async #write(snapshot: Snapshot, records: StoreRecord[], job?: CompressionJob, attemptIds?: readonly string[]): Promise<string> {
+	async #write(
+		snapshot: Snapshot,
+		records: StoreRecord[],
+		job?: CompressionJob,
+		attemptIds?: readonly string[],
+		checkpoint?: import("./ports.ts").WorkCheckpoint,
+	): Promise<string> {
 		if (this.#shutDown) throw new Error("Dynamite shutdown");
 		if (this.#storageFaults.has(snapshot.path)) throw new Error(this.#storageFaults.get(snapshot.path));
 		try {
-			const receipt = await this.#base.ports.append({ basis: snapshot.frame.basis, artifactKey: snapshot.path, expectedVersion: snapshot.frame.artifacts.version, records, job, attemptIds });
-			if (receipt.status !== "committed" || !receipt.version || receipt.version === snapshot.frame.artifacts.version)
+			const receipt = await this.#base.ports.append({
+				basis: snapshot.frame.basis,
+				artifactKey: snapshot.path,
+				expectedVersion: snapshot.frame.artifacts.version,
+				records,
+				job,
+				attemptIds,
+				checkpoint,
+			});
+			if (
+				receipt.status !== "committed" ||
+				!receipt.version ||
+				receipt.version === snapshot.frame.artifacts.version
+			)
 				throw new Error(receipt.status === "committed" ? "invalid persistence receipt" : receipt.error);
 			return receipt.version;
 		} catch (error) {
@@ -1126,7 +1388,12 @@ export class DynamiteRuntime {
 		}
 	}
 
-	async #afterTrigger(view: HostView, config: DynamiteConfig, before: Snapshot, expectedVersion: string): Promise<Snapshot> {
+	async #afterTrigger(
+		view: HostView,
+		config: DynamiteConfig,
+		before: Snapshot,
+		expectedVersion: string,
+	): Promise<Snapshot> {
 		const current = await this.#snapshot(view, config);
 		this.#checkLifecycle(before, current);
 		if (current.path !== before.path || current.frame.artifacts.version !== expectedVersion) {
@@ -1143,7 +1410,12 @@ export class DynamiteRuntime {
 		snapshot: Snapshot,
 		cause: TriggerCause,
 		survey: ReturnType<typeof surveyFor>,
-	): Promise<{ changed: boolean; reducedTargets: QueueTarget[]; blockIds: number[]; artifactVersion?: string }> {
+	): Promise<{
+		changed: boolean;
+		reducedTargets: QueueTarget[];
+		blockIds: number[];
+		artifactVersion?: string;
+	}> {
 		const ready = candidateBlocks(snapshot);
 		const reduceTargets = selectTriggerTargets(survey.items);
 		if (ready.length === 0 && reduceTargets.length === 0) {
@@ -1193,10 +1465,7 @@ export class DynamiteRuntime {
 	}
 
 	/** Highest step index covered by the blocks this trigger commits. */
-	#compressedThroughStep(
-		snapshot: Snapshot,
-		blocks: readonly BlockRecord[],
-	): number {
+	#compressedThroughStep(snapshot: Snapshot, blocks: readonly BlockRecord[]): number {
 		let through = 0;
 		for (const block of [...appliedCommittedBlocks(snapshot), ...blocks]) {
 			for (const entryId of block.originalBlockIds) {
@@ -1231,8 +1500,7 @@ function lastFailure(runs: readonly RunRecord[]): string | undefined {
 	for (let index = runs.length - 1; index >= 0; index--) {
 		const run = runs[index];
 		const detail = runFailureDetail(run);
-		if (detail)
-			return `${detail} (steps ${run.stepRange.from}-${run.stepRange.to})`;
+		if (detail) return `${detail} (steps ${run.stepRange.from}-${run.stepRange.to})`;
 	}
 	return undefined;
 }

@@ -24,8 +24,8 @@ The generation instructions distinguish observation, plan, inference and uncerta
 
 ## Persistence and use
 
-P1 and the version-1 artifacts bundle are one source-bound block with its run and exact inference receipt in one host artifact append. The bundle records tool call identity and remains separate from P1's text. Invalid, stale, revoked or uncertain results follow the existing rejection/quarantine/storage rules and retain observable usage.
+P1 and the version-1 artifacts bundle are one source-bound block with its run, exact inference receipt and work checkpoint in one awaited host transaction. The bundle records tool call identity and remains separate from P1's text. Invalid, stale, revoked or uncertain results follow the existing rejection/quarantine/storage rules and retain observable usage.
 
 A live service's artifacts query returns frozen detached records scoped to its current authorized branch, including original source/context identities, versions, fingerprints and a current-or-stale source status. Reading creates no inference call. Applied reduce state controls P1 request residency; sidecar records remain queryable with their provenance. Main requests receive P1 through the ordinary trigger/flush projection. P2/P3/P4 enter only explicit query results.
 
-Record acquisition strictly decodes any present artifacts bundle. Reopen uses fresh host authority and retains the bundle's exact contents and provenance. Full history remains in the host's canonical storage.
+Record acquisition strictly decodes any present artifacts bundle. Reopen uses fresh host authority and retains the bundle's exact contents and provenance. A complete sealed candidate supports local adoption from its original Compresser envelope. Full history remains in the host's canonical SQLite storage. Fixed work and recovery are declared in [persistence state](persistence.md).

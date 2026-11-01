@@ -5,7 +5,11 @@ import type { ContextUsageLike } from "./queue.ts";
 import type { SessionIdentityInput, StoreRecord } from "./store.ts";
 
 /** Data identity, not authority; host jobs still enforce lifecycle and grants. */
-export type RuntimeLifecycle = { generation: string | number; navigation: string; owner: string };
+export type RuntimeLifecycle = {
+	generation: string | number;
+	navigation: string;
+	owner: string;
+};
 
 /** Sanitized atomic data. basis is opaque, issued and revalidated by the host. */
 export type RuntimeFrame = {
@@ -16,7 +20,11 @@ export type RuntimeFrame = {
 	fileEntries: readonly EntryLike[];
 	/** Raw content only establishes numbering; effective content drives compression. */
 	rawMessages: readonly { entryId: string; messages: readonly MessageLike[] }[];
-	contextEntries: readonly { entry: EntryLike; messages: readonly MessageLike[]; contentVersion: string }[];
+	contextEntries: readonly {
+		entry: EntryLike;
+		messages: readonly MessageLike[];
+		contentVersion: string;
+	}[];
 	protectedBoundaryIds?: readonly string[];
 	usage?: ContextUsageLike;
 	artifacts: { key: string; version: string; records: readonly unknown[] };
@@ -29,6 +37,8 @@ export type ModelIdentity = { provider: string; id: string };
 /** One exact window and previous context for an entire retry/fallback chain. */
 export type CompressionScope = {
 	planId: string;
+	/** Stable request construction input; adoption allocates the actual free block id. */
+	inputBlockId?: number;
 	basis: unknown;
 	sessionId: string;
 	targetEntryIds: readonly string[];
@@ -52,8 +62,16 @@ export type InferenceRequest = {
 	instructions: string;
 	planId?: string;
 	attemptIndex?: number;
-	outputTool?: { name: string; description: string; parameters: Record<string, unknown> };
-	options: { maxTokens?: number; thinkingLevel?: CompressionThinkingLevel; signal?: AbortSignal };
+	outputTool?: {
+		name: string;
+		description: string;
+		parameters: Record<string, unknown>;
+	};
+	options: {
+		maxTokens?: number;
+		thinkingLevel?: CompressionThinkingLevel;
+		signal?: AbortSignal;
+	};
 };
 /** All authorization/budgets/auth/provider routing stay in this host-owned job. */
 export type CompressionJob = {
@@ -65,12 +83,24 @@ export type CompressionJob = {
 	check: () => void | Promise<void>;
 	infer: (request: InferenceRequest) => Promise<SummaryResult>;
 };
+export type WorkCheckpoint = {
+	stage: "ready" | "finished";
+	state: { schema: "dynamite.retry-checkpoint.v1"; nextAttemptIndex: number };
+};
 export type AppendReceipt =
 	| { status: "committed"; version: string }
 	| { status: "failed" | "unknown"; error: string };
 export type RuntimePorts = {
 	/** Atomically revalidate basis/job, check version, physically persist records. */
-	append: (input: { basis: unknown; expectedVersion: string; artifactKey: string; records: readonly StoreRecord[]; job?: CompressionJob; attemptIds?: readonly string[] }) => AppendReceipt | Promise<AppendReceipt>;
+	append: (input: {
+		basis: unknown;
+		expectedVersion: string;
+		artifactKey: string;
+		records: readonly StoreRecord[];
+		job?: CompressionJob;
+		attemptIds?: readonly string[];
+		checkpoint?: WorkCheckpoint;
+	}) => AppendReceipt | Promise<AppendReceipt>;
 	createJob: (scope: CompressionScope) => CompressionJob | Promise<CompressionJob>;
 	/** Optional non-active audit/quarantine. Cannot activate returned data. */
 	audit?: (outcome: CompressionOutcome, scope: CompressionScope, reason: string) => void | Promise<void>;

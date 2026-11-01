@@ -10,10 +10,10 @@ await runtime.reduce(parseTags("#3,5-7").targets, "user", view);
 await runtime.flush(view);
 const plan = await runtime.projection(view);
 await runtime.startCompression(view, {
-  model: { provider: "host", id: "summary-key" },
-  fallbacks: [{ model: { provider: "host", id: "fallback-key" } }],
-  attemptsPerModel: 2,
-  signal,
+	model: { provider: "host", id: "summary-key" },
+	fallbacks: [{ model: { provider: "host", id: "fallback-key" } }],
+	attemptsPerModel: 2,
+	signal,
 });
 const status = await runtime.status(view);
 const sidecars = await runtime.artifacts(view);
@@ -27,8 +27,8 @@ The host owns allowlists and total budgets. No credentials, endpoints or registr
 
 - `HostView.readFrame()` returns an atomic `RuntimeFrame`: opaque `basis`, lifecycle `{ generation, navigation, owner }`, session/leaf identity, all raw entries/messages for numbering, effective context entries/messages, per-effective-entry `contentVersion`, protected boundaries, usage, and a namespaced artifact snapshot.
 
-- `RuntimePorts.createJob(scope)` returns a `CompressionJob` with `signal`, `check()` and `infer(request)`. Each scope binds one fixed target and previous context, ordered source IDs, SHA-256 fingerprints, host content versions, exact messages, model chain and finite `maxAttempts`. The engine requests one job for a window; primitive mode uses its complete retry/fallback chain, while conversational mode uses a finite request ceiling owned by the native port. It does not refresh a revoked job.
-- `RuntimePorts.append({ basis, expectedVersion, artifactKey, records, job })` atomically validates authority/version and physical persistence, returning `{ status: "committed", version }`, `failed` or `unknown`. Failed/unknown receipts, exceptions, malformed records and unreadable completion data latch the engine for that namespace. They never authorize inference replay. Artifact versions are strings at this boundary; preserve a one-to-one mapping to the host version.
+- `RuntimePorts.createJob(scope)` returns a `CompressionJob` or `Promise<CompressionJob>` with `signal`, `check()` and `infer(request)`. The engine awaits job preparation, so fixed-plan persistence completes before provider dispatch. Each scope binds one fixed target and previous context, ordered source IDs, SHA-256 fingerprints, host content versions, exact messages, model chain and finite `maxAttempts`. The engine requests one job for a window; primitive mode uses its complete retry/fallback chain, while conversational mode uses a finite request ceiling owned by the native port. It does not refresh a revoked job.
+- `RuntimePorts.append({ basis, expectedVersion, artifactKey, records, job, attemptIds, checkpoint })` atomically validates authority/version and physical persistence, returning a receipt or Promise of `{ status: "committed", version }`, `failed` or `unknown`. The engine awaits confirmation; run/block, the complete P1–P4 bundle, exact adoption and the local checkpoint share one host commit. Failed/unknown receipts, exceptions, malformed records and unreadable completion data latch the engine for that namespace. They never authorize inference replay. Artifact versions are strings at this boundary; preserve a one-to-one mapping to the host version.
 - `RuntimePorts.audit(outcome, scope, reason)` is optional non-active quarantine for late results/usage. Failure of audit does not restore authority or create an active block. The host also records its own sent attempts.
 - `config()` returns normalized config; a caller-supplied config function is rechecked between attempts. Changing config stops the old chain. `status()` and `info()` use the same artifact fold and expose unknown usage.
 - `compressionFormat: "tool"` requests one declarative output tool through `InferenceRequest.outputTool` and receives `SummaryResult.toolCall`. The port forwards the host's exact `attemptId` and usage on both success and failure. `artifacts(view)` returns frozen current-branch sidecars and provenance without creating a job; [the artifact contract](state/artifacts.md) owns schema, limits and source status.
@@ -43,14 +43,14 @@ An `EntryPatch` is `{ entryId, messages }`. The integrator diffs messages agains
 ```ts
 const result = await runtime.projection(view);
 const hostPlan = {
-  status: result.status === "disabled" ? "disabled" : "apply",
-  basis: result.basis,
-  patches: contentOnlyPatchesFromSameFrame(result.entryPatches),
-  replacements: result.summaryRanges.map((range) => ({
-    sourceEntryIds: range.sourceEntryIds,
-    summary: range.text, // undefined maps to the host's explicit omission variant
-    jobScope: hostJobFor(range.job).scope,
-  })),
+	status: result.status === "disabled" ? "disabled" : "apply",
+	basis: result.basis,
+	patches: contentOnlyPatchesFromSameFrame(result.entryPatches),
+	replacements: result.summaryRanges.map((range) => ({
+		sourceEntryIds: range.sourceEntryIds,
+		summary: range.text, // undefined maps to the host's explicit omission variant
+		jobScope: hostJobFor(range.job).scope,
+	})),
 };
 ```
 
@@ -64,9 +64,9 @@ Against the published Strategy API snapshot:
 
 - Preserve `ContextFrame.basis` unchanged; map lifecycle from `generation`, `navigationId`, `leaseId`.
 - Map `entries[].raw` (plus IDs/parentage) into `fileEntries`, active projection in order into `contextEntries`, and `ProjectedEntryDTO.fingerprint` into `contentVersion`. On the Durable path, raw per-entry messages come from the entire ordered `raw.model[]`, not the old `message/custom_message` fields. Keep native kinds, heads, edits, metadata and original IDs unchanged. Empty/display-only entries contribute no messages; a multi-message entry keeps one ordinal. Effective edits must not renumber entries. Protect `system` and head/host-summary checkpoints explicitly.
-- Map a host job using `binding.createJob(scope.basis, { planId, targetEntryIds, contextEntryIds, maxCalls: maxAttempts })`. Forward `check`/`signal`. For recovery, `models: []` denotes adoption only; no inference is requested.
+- Map a host job using `binding.createJob(scope.basis, { planId, targetEntryIds, contextEntryIds, maxCalls: maxAttempts, metadata, requireArtifactReceipt })`, then await `prepare()` for execution plans. Metadata preserves normalized configuration, ordered model keys, fixed versions/window positions and `inputBlockId`; it carries no credentials or execution token. Forward `check`/`signal`. A completed artifact uses a fresh authorization-only job; a pending plan restores its original job and allowance through the host recovery port.
 - Map inference model identity to the allowlisted `modelKey`; instructions to `systemPrompt`; framed messages to the host's supported summary prompt; `options.maxTokens` to `maxOutputTokens`; and thinking/cancellation to supported host APIs. Completed output maps to `{ text?, toolCall?, model, attemptId, usage? }`. Tool mode forwards `outputTool` to the public host and returns its detached call DTO; only one complete `submit_compaction` call is eligible. Explicit compressionSession: { maxCalls } maps to SourceJob.converse with a frozen-call validator for the complete summary, source references and persisted sidecar envelope. Its result carries all native attempt IDs and reported usage; the engine records aggregate usage only when all rounds are known, while adoption uses the final exact attempt. Bootstrap shares an adapter-owned createCompresserSession facade through each external Host; it is not passed to model tools or used as a mutable native handle. Failed/quarantined output throws with returned usage attached when known, preserving unknown spend otherwise. Do not retry a host storage/lifecycle failure as a provider error.
-- Map append through the job scope when present, otherwise through the supplied frame basis. A host `conflict` is a failed receipt, never a committed write. Forward exact records without permissive filtering.
+- Await append through the job scope when present, otherwise through the supplied frame basis. Forward exact attempt IDs and ready/finished checkpoints. A host `conflict` is a failed receipt, never a committed write. Construct finite JSON records with omitted optional undefined fields; strict domain decoding preserves known-field validation rather than repairing malformed candidates.
 - On reload/navigation/newSession/revocation, call `shutdown()` on the old runtime immediately. On a fresh ready event construct a new runtime and scoped views. Never refresh an old tool invocation/frame/job.
 
 The exact effective cap must be enforced by the host provider option/model cap, not by a Pi compact preparation field. Component tests verify 64/128 enter `options.maxTokens`; actual localhost wire enforcement is the host/integrator acceptance responsibility.
@@ -75,7 +75,7 @@ The exact effective cap must be enforced by the host provider option/model cap, 
 
 Run/block records retain ordered source IDs, target/previous-context fingerprints and content versions. Both completion and later application compare effective content AND versions. Ordinary tail growth remains valid. Source edits (including edit-back ABA), branch navigation/ABA, generation/owner changes, abort/shutdown and unknown storage cannot activate late results. In-memory completed job authority is tied to its lifecycle; a new runtime may re-adopt validated records using a fresh host job. Persisted operation tokens are never revived.
 
-`decodeRecord()` is a pure diagnostic optional decoder. Active acquisition MUST use `decodeRecords()`, which rejects malformed/partial known fields instead of silently dropping them. New active/recovered blocks require complete source/previous-context proof. Header/fold compatibility is retained for the checklist, not permission for automatic legacy directory import. Failed plans restore the exact original target/context and proof under fresh jobs; host budgets remain durable across restarts.
+`decodeRecord()` is a pure diagnostic optional decoder. Active acquisition MUST use `decodeRecords()`, which rejects malformed/partial known fields instead of silently dropping them. New active/recovered blocks require complete source/previous-context proof. Header/fold compatibility is retained for the checklist, not permission for automatic legacy directory import. `DynamiteService.recover()` reauthorizes the fixed persisted work, configuration and source proof. A planned job can issue its first request; a confirmed failure uses the saved next-model position and absolute retry time; a sealed result performs local validation/adoption without new HTTP. Unknown requests retain their original reservation. Compresser/source completion gaps reconcile the original child and request digest, not a replacement inference. Details are declared in [persistence state](state/persistence.md).
 
 Usage absent from failures/successes is `unknown`, not confirmed zero. Numeric totals are reported lower bounds when unknown runs exist. Late or revoked results can enter the audit port only; shutdown suppresses notification and active writes. The host must keep unknown storage latched across runtime reconstruction/reopen; constructing a new engine is not a recovery protocol for an unknown physical transaction.
 
@@ -101,7 +101,6 @@ npm run example:pakka
 
 `bootstrap:host` builds and stages the unpublished `@pakka/agent` tarball under ignored `artifacts/dependencies/`; use the explicit host argument even when the package-lock already names that path. If the host bytes change, refresh the lockfile with the named DEV dependency command documented in the root README, then run `npm ci`. A lock integrity mismatch is an installation failure, not something to bypass.
 
-The source checks exercise the engine and adapter in this checkout. `smoke:package` is the shipped integration gate: it builds/packs Dynamite and consumes the SHA-256-pinned, audited host tarball prepared by `bootstrap:host`, installs both into an isolated external consumer with no workspace links, compiles public declarations, runs the deterministic example and complete local HTTP Dynamite matrix including Durable multi-Conversation and review regressions, plus the installed host's independent smoke. Current host regression belongs to [the Conversation-isolated record](verification/COMPRESSOR-CONVERSATION-ISOLATION.md), separately from historical M6 acceptance. The trial production cohort is Pi AI/Chord/Telemetry `1.4.0`, bundled Durable `1.4.0-pakka.1` and its required pi-codemode `1.4.0` dependency. The coding-agent oracle, agent-core, TUI and MCP must be absent; package presence does not grant additional model tools. Preserve its request, JSONL, journal and ownership-marker evidence from the isolated consumer. Do not use shared symlinked dependencies or a migration-worktree path in a package.
-
+The source checks exercise the engine and adapter in this checkout. `smoke:package` is the shipped integration gate: it builds/packs Dynamite and consumes the SHA-256-pinned, audited host tarball prepared by `bootstrap:host`, installs both into an isolated external consumer with no workspace links, compiles public declarations, runs the deterministic example and complete local HTTP Dynamite matrix including Durable multi-Conversation and review regressions, plus the installed host's independent smoke. Current host regression belongs to [the Conversation-isolated record](verification/COMPRESSOR-CONVERSATION-ISOLATION.md), separately from historical M6 acceptance. The trial production cohort is Pi AI/Chord/Telemetry `1.4.0`, bundled Durable `1.4.0-pakka.1` and its required pi-codemode `1.4.0` dependency. The coding-agent oracle, agent-core, TUI and MCP must be absent; package presence does not grant additional model tools. Preserve its requests and SQLite/WAL/storage-descriptor evidence from the isolated consumer; query committed records through public Storage using a consistent snapshot. Do not use shared symlinked dependencies or a migration-worktree path in a package.
 
 The lower-level `DynamiteRuntime` example remains useful for port-only consumers, but it is not a substitute for the explicit two-package smoke. Any older handoff text that calls verification "component-only" describes the pre-integration state and is historical.
