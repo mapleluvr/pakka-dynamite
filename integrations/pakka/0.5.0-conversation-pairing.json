@@ -1,0 +1,27 @@
+{
+  "schema": "pakka-dynamite.pairing.v1",
+  "status": "candidate-conversation-local-native-compression",
+  "host": {
+    "package": "@pakka/agent",
+    "version": "0.7.0",
+    "sourceBaseline": "5dcc4cd6f0ae5f644e7f77e60f27b97bfca11a0c",
+    "tarballSha256": "c5c7fffddf9b644426ef86bba6ae03c67f813d68f10eb4f6901a052700047981",
+    "durableVersion": "1.4.0-pakka.1"
+  },
+  "strategy": {
+    "package": "@pakka/dynamite",
+    "version": "0.5.0",
+    "baselineCommit": "279eb83e2f3077337f69ca6f6e7dbc7003d38334"
+  },
+  "installedTests": 68,
+  "requiredSuites": [
+    "durable.test.mjs",
+    "durable-artifacts.test.mjs",
+    "durable-managed.test.mjs",
+    "durable-inference-boundary.test.mjs",
+    "durable-compresser-session.test.mjs",
+    "pakka.test.mjs",
+    "pakka-boundaries.test.mjs",
+    "pakka-review.test.mjs"
+  ]
+}

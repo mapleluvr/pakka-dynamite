@@ -15,6 +15,13 @@ const artifacts = join(root, "artifacts", "package-smoke");
 mkdirSync(artifacts, { recursive: true });
 const consumer = realpathSync.native(mkdtempSync(join(tmpdir(), "dynamite-packed-consumer-")));
 const env = Object.fromEntries(["PATH", "PATHEXT", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP"].flatMap(key => process.env[key] ? [[key, process.env[key]]] : []));
+// An explicit public-package cache may be shared without importing a user's
+// npm configuration or credentials; profiles and installed trees stay isolated.
+const npmCache = process.env.DYNAMITE_TEST_NPM_CACHE;
+if (npmCache !== undefined) {
+ if (!isAbsolute(npmCache) || !lstatSync(npmCache).isDirectory() || lstatSync(npmCache).isSymbolicLink()) throw new Error("Supply a real absolute public-package cache directory");
+ env.npm_config_cache = realpathSync.native(npmCache);
+}
 Object.assign(env, { HOME: consumer, USERPROFILE: consumer, PI_CODING_AGENT_DIR: join(consumer, "isolated-profile"), PI_OFFLINE: "1", DO_NOT_TRACK: "1", NO_COLOR: "1",
  DYNAMITE_TEST_ARTIFACTS: join(consumer, "evidence", "dynamite"), PAKKA_TEST_ARTIFACTS: join(consumer, "evidence", "host") });
 for (const path of [env.DYNAMITE_TEST_ARTIFACTS, env.PAKKA_TEST_ARTIFACTS]) { mkdirSync(path, { recursive: true }); writeFileSync(join(path, "manifest.jsonl"), ""); }
@@ -62,7 +69,8 @@ const tree = JSON.parse(run("dependency-tree", [npmCli, "ls", "--all", "--json"]
 writeFileSync(join(consumer,"dependency-tree.json"),JSON.stringify(tree,null,2));
 // The delivered host's existing cut/artifact/inference smoke remains independent.
 copyFileSync(join(hostRoot, "scripts", "consumer-smoke.mjs"), join(consumer, "host-smoke.mjs"));
-run("host-smoke", ["host-smoke.mjs"], consumer);
+copyFileSync(join(hostRoot, "scripts", "consumer-native-storage.mjs"), join(consumer, "consumer-native-storage.mjs"));
+run("host-smoke", ["--experimental-import-meta-resolve", "host-smoke.mjs"], consumer);
 // Copy unchanged behavior tests; rewrite ONLY their public imports to compiled exports.
 mkdirSync(join(consumer, "tests", "helpers"), { recursive: true });
 const integrationTests = readdirSync(join(root, "tests")).filter(name => /^(pakka|durable).*\.test\.mjs$/.test(name));
@@ -101,7 +109,7 @@ for(const name of readdirSync(env.DYNAMITE_TEST_ARTIFACTS)){
  if(existsSync(join(dir,"server-errors.json"))) errors+=JSON.parse(readFileSync(join(dir,"server-errors.json"),"utf8")).length;
 }
 assert.ok(requests>0);assert.equal(errors,0);
-const summary = { consumer, node: process.version,integrationTests: counts(integrationOutput),testFiles:integrationTests,declarations: "passed",inventory,providerRequests:requests,providerErrors:errors,
+const summary = { consumer, node: process.version,npmCache: npmCache ? "explicit-public-package-cache" : "isolated-cold-cache",integrationTests: counts(integrationOutput),testFiles:integrationTests,declarations: "passed",inventory,providerRequests:requests,providerErrors:errors,
  tarballs: [hostPack, strategyPack].map(packed => ({ name: packed.name, version: packed.version, path: join(consumer, packed.filename), shasum: packed.shasum, sha256:digest(join(consumer,packed.filename)),integrity:packed.integrity,files:packed.fileCount??packed.files.length })), evidence: join(consumer, "evidence") };
 assert.ok(beneath(realpathSync.native(tmpdir()), consumer));
 writeFileSync(join(artifacts, "summary.json"), JSON.stringify(summary, null, 2) + "\n");

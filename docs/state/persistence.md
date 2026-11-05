@@ -1,0 +1,31 @@
+# Dynamite 持久化
+
+Dynamite 的计划、调用结果和 P1–P4 产物由宿主以稳定身份保存在 SQLite 中，提交确认后发布可消费结果。结构端口见 [ENGINE-PORTS](../ENGINE-PORTS.md)。
+
+## 存储与提交
+
+业务 Session 和长期 Compresser Session 各有独立的 SQLite 存储、schema、writer 和提交序列。宿主使用 Pi 的公开 Storage/document/commit 接口，并按 WAL/FULL 策略管理连接。Dynamite 取得冻结的数据和身份绑定的命令。
+
+`RuntimePorts.append()` 的结果可以是 Promise；引擎等待实际提交确认，再返回接受的结果。产物版本、run/block、同版 P1 text 与 P2/P3/P4 bundle、精确采纳回执和本地 checkpoint 在同一业务提交中出现。独立窗口的 HTTP 可以并行，采纳队列依据当前版本分配独立 block ID。
+
+## 固定工作
+
+工作保存 plan/job 身份、来源 ID、指纹和内容版本、窗口位置、请求构造参数、配置、模型顺序及有限尝试额度。正文保存在原生历史中；计划用固定引用取得原输入。计划先确认，再准备外部调用。
+
+每个 attempt 保存原预算预约、请求摘要、结果及 usage 状态。完成失败后的 checkpoint 保存下一次模型位置及适用的绝对重试时间。改变配置停止旧链；恢复使用计划中的精确配置与原有限额度。
+
+## 恢复
+
+`DynamiteService.recover()` 经当前 binding 重验来源与授权，继续原计划。planned 工作可进行首次请求；已确认失败的尝试从保存的后继位置继续；已封存结果继续本地验证和采纳。未知外部效果保持原 attempt、预约与隔离状态，等待核对。原操作 token 的序列化值不构成新授权。
+
+Compresser 的完整候选与业务最终封存之间通过原 Session/Conversation、job/attempt 身份和请求摘要核对。跨库中断恢复使用原结果，HTTP 次数和已消费预算保持不变。每个 Compressor Conversation 的 incident、计数、lastError 和 seal 独立保存。
+
+宿主撤销新工作后，已开始的尝试仍可结算／quarantine；结算结束再关闭存储。存储关闭未确认时保留 writer claim。受信任宿主维护命令在确认原进程退出、claim 精确匹配和数据库身份后释放原 claim。
+
+## 读取
+
+P1 与同版 bundle 的 [artifact API](artifacts.md) 保留固定来源、校验范围和当前或过期状态。查询取得冻结结果，不触发推理。reduce 改变 P1 的请求驻留，产物来源仍可读取。
+
+原生历史以公开 ID/cursor 分页读取。日常刷新沿最后确认的 ID 增量加载，显式 reload 和新 Conversation 重新建立读取集；reload 同时冷读重验领域链。编号和来源证明使用当前可见历史，当前 frame 仍会物化这部分历史。
+
+采用来路：[SQLite 形成记录](../changes/sqlite-persistence.md)。

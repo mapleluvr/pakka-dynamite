@@ -1,27 +1,35 @@
 {
-  "schema": "pakka-dynamite.pairing.v1",
-  "status": "candidate-conversation-local-native-compression",
-  "host": {
-    "package": "@pakka/agent",
-    "version": "0.7.0",
-    "sourceBaseline": "5dcc4cd6f0ae5f644e7f77e60f27b97bfca11a0c",
-    "tarballSha256": "c5c7fffddf9b644426ef86bba6ae03c67f813d68f10eb4f6901a052700047981",
-    "durableVersion": "1.4.0-pakka.1"
-  },
-  "strategy": {
-    "package": "@pakka/dynamite",
-    "version": "0.5.0",
-    "baselineCommit": "279eb83e2f3077337f69ca6f6e7dbc7003d38334"
-  },
-  "installedTests": 68,
-  "requiredSuites": [
-    "durable.test.mjs",
-    "durable-artifacts.test.mjs",
-    "durable-managed.test.mjs",
-    "durable-inference-boundary.test.mjs",
-    "durable-compresser-session.test.mjs",
-    "pakka.test.mjs",
-    "pakka-boundaries.test.mjs",
-    "pakka-review.test.mjs"
-  ]
+	"schema": "pakka-dynamite.pairing.v1",
+	"status": "development-sqlite-persistence",
+	"host": {
+		"package": "@pakka/agent",
+		"version": "0.7.0",
+		"sourceBaseline": "ec173fd0deae487ae7664a1575c1f76de27e0913",
+		"sourceChange": "adopt-dynamite-sqlite-persistence",
+		"workingTree": true,
+		"tarballSha256": "3cd81e13ed3dc173e4108a472a5ce5c45c0e90ca7c7520cd6afd04c60b770c82",
+		"durableVersion": "1.4.0-pakka.1"
+	},
+	"strategy": {
+		"package": "@pakka/dynamite",
+		"version": "0.5.0",
+		"baselineCommit": "5ec402f3d84a539163ca932b5f98bcd0253de7f8",
+		"sourceChange": "adopt-dynamite-sqlite-persistence",
+		"workingTree": true
+	},
+	"installedTests": 73,
+	"requiredSuites": [
+		"durable.test.mjs",
+		"durable-artifacts.test.mjs",
+		"durable-managed.test.mjs",
+		"durable-inference-boundary.test.mjs",
+		"durable-compresser-session.test.mjs",
+		"durable-persistence.test.mjs",
+		"durable-work.test.mjs",
+		"durable-retry.test.mjs",
+		"durable-native-recovery.test.mjs",
+		"pakka.test.mjs",
+		"pakka-boundaries.test.mjs",
+		"pakka-review.test.mjs"
+	]
 }

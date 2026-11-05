@@ -1,32 +1,81 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readFile } from "node:fs/promises";
+import { readConversationText } from "./helpers/native-storage.mjs";
+
 import { createDynamite } from "../index.ts";
 import { fixture, install, next, seed, wireText } from "./helpers/durable-fixture.mjs";
 import { seedNativeHistory } from "./helpers/durable-seed.mjs";
 
-test("Durable head checkpoint and multi-message contribution retain per-entry ordinals and original provenance",async()=>{
- const f=await fixture("head-multiple");try{
-  let host=await f.start();const user=host.connect("source-user",["input.submit"]);await next(host,user,"BEFORE-HEAD");
-  const file=host.view().sessionFile,conversationId=host.view().conversationId;await host.dispose();
-  const records=await seedNativeHistory(file,conversationId,[
-   {kind:"fixture.checkpoint",head:"self",model:[{role:"system",content:"LEADING-SYSTEM-NATIVE",timestamp:1},{role:"user",content:"NATIVE-CHECKPOINT",timestamp:1}]},
-   {kind:"fixture.multiple",model:[{role:"user",content:"GROUP-FIRST",timestamp:2},{role:"user",content:"GROUP-SECOND",timestamp:3}]},
-   {kind:"fixture.user",model:[{role:"user",content:"TAIL-ONE",timestamp:4}]},
-   {kind:"fixture.user",model:[{role:"user",content:"TAIL-TWO",timestamp:5}]},
-  ]);
-  host=await f.start({reopenSessionFile:file});const {binding,service}=install(f),operator=host.connect("reopened-user",["input.submit"]);
-  const frame=binding.readFrame();assert.equal(frame.entries.find(entry=>entry.id===String(records[1].id)).raw.model.length,2);
-  assert.ok(frame.projection.some(entry=>entry.sourceEntryId===String(records[0].id)&&entry.boundary!==null));
-  await next(host,operator,"HEAD-NEXT");const wire=wireText(f.requests.at(-1));
-  assert.match(wire,/LEADING-SYSTEM-NATIVE/);assert.match(wire,/NATIVE-CHECKPOINT/);assert.doesNotMatch(wire,/BEFORE-HEAD|\[#\d+\] NATIVE-CHECKPOINT/);
-  // The two numbered entries before the native head retain #1/#2 in
-  // file history. Navigation changes visibility, not source ordinals.
-  const first=wire.match(/\[#(\d+)\] GROUP-FIRST/),second=wire.match(/\[#(\d+)\] GROUP-SECOND/);assert.ok(first&&second);assert.equal(first[1],"3");assert.equal(second[1],"3");
-  assert.deepEqual((await service.reduce("#"+first[1])).accepted.map(item=>item.label),["#"+first[1]]);assert.equal((await service.flush()).ok,true);
-  await next(host,operator,"HEAD-REDUCED");assert.doesNotMatch(wireText(f.requests.at(-1)),/BEFORE-HEAD|GROUP-FIRST|GROUP-SECOND/);
-  assert.deepEqual(binding.readFrame().entries.find(entry=>entry.id===String(records[1].id)).raw,records[1]);
- }finally{await f.close();}
+test("Durable head checkpoint and multi-message contribution retain per-entry ordinals and original provenance", async () => {
+	const f = await fixture("head-multiple");
+	try {
+		let host = await f.start();
+		const user = host.connect("source-user", ["input.submit"]);
+		await next(host, user, "BEFORE-HEAD");
+		const file = host.view().sessionFile,
+			conversationId = host.view().conversationId;
+		await host.dispose();
+		const records = await seedNativeHistory(file, conversationId, [
+			{
+				kind: "fixture.checkpoint",
+				head: "self",
+				model: [
+					{ role: "system", content: "LEADING-SYSTEM-NATIVE", timestamp: 1 },
+					{ role: "user", content: "NATIVE-CHECKPOINT", timestamp: 1 },
+				],
+			},
+			{
+				kind: "fixture.multiple",
+				model: [
+					{ role: "user", content: "GROUP-FIRST", timestamp: 2 },
+					{ role: "user", content: "GROUP-SECOND", timestamp: 3 },
+				],
+			},
+			{
+				kind: "fixture.user",
+				model: [{ role: "user", content: "TAIL-ONE", timestamp: 4 }],
+			},
+			{
+				kind: "fixture.user",
+				model: [{ role: "user", content: "TAIL-TWO", timestamp: 5 }],
+			},
+		]);
+		host = await f.start({ reopenSessionFile: file });
+		const { binding, service } = install(f),
+			operator = host.connect("reopened-user", ["input.submit"]);
+		const frame = binding.readFrame();
+		assert.equal(frame.entries.find((entry) => entry.id === String(records[1].id)).raw.model.length, 2);
+		assert.ok(
+			frame.projection.some(
+				(entry) => entry.sourceEntryId === String(records[0].id) && entry.boundary !== null,
+			),
+		);
+		await next(host, operator, "HEAD-NEXT");
+		const wire = wireText(f.requests.at(-1));
+		assert.match(wire, /LEADING-SYSTEM-NATIVE/);
+		assert.match(wire, /NATIVE-CHECKPOINT/);
+		assert.doesNotMatch(wire, /BEFORE-HEAD|\[#\d+\] NATIVE-CHECKPOINT/);
+		// The two numbered entries before the native head retain #1/#2 in
+		// file history. Navigation changes visibility, not source ordinals.
+		const first = wire.match(/\[#(\d+)\] GROUP-FIRST/),
+			second = wire.match(/\[#(\d+)\] GROUP-SECOND/);
+		assert.ok(first && second);
+		assert.equal(first[1], "3");
+		assert.equal(second[1], "3");
+		assert.deepEqual(
+			(await service.reduce("#" + first[1])).accepted.map((item) => item.label),
+			["#" + first[1]],
+		);
+		assert.equal((await service.flush()).ok, true);
+		await next(host, operator, "HEAD-REDUCED");
+		assert.doesNotMatch(wireText(f.requests.at(-1)), /BEFORE-HEAD|GROUP-FIRST|GROUP-SECOND/);
+		assert.deepEqual(
+			binding.readFrame().entries.find((entry) => entry.id === String(records[1].id)).raw,
+			records[1],
+		);
+	} finally {
+		await f.close();
+	}
 });
 
 // A missing raw-entry mapping must fail on the real next provider request,
@@ -37,15 +86,21 @@ test("installed Dynamite numbers Durable messages without changing raw history",
 		const host = await f.start();
 		const user = await seed(host);
 		const { binding } = install(f);
-		const before = await readFile(host.view().sessionFile, "utf8");
+		const before = await readConversationText(host.view().sessionFile, host.view().conversationId);
+
 		const frame = binding.readFrame();
 		assert.ok(frame.entries.some((entry) => entry.type === "pi.user"));
 		assert.ok(frame.projection.some((entry) => wireText({ messages: entry.messages }).includes("SOURCE-1")));
 		await next(host, user, "NUMBERED-NEXT");
 		assert.match(wireText(f.requests.at(-1)), /\[#1\] SOURCE-1/);
 		assert.match(wireText(f.requests.at(-1)), /LEADING-SYSTEM/);
-		assert.ok((await readFile(host.view().sessionFile, "utf8")).startsWith(before));
-		assert.doesNotMatch(await readFile(host.view().sessionFile, "utf8"), /\[#1\]/);
+		assert.ok(
+			(await readConversationText(host.view().sessionFile, host.view().conversationId)).startsWith(before),
+		);
+		assert.doesNotMatch(
+			await readConversationText(host.view().sessionFile, host.view().conversationId),
+			/\[#1\]/,
+		);
 	} finally {
 		await f.close();
 	}
@@ -57,20 +112,22 @@ test("installed Dynamite reduce and flush omit the checked source only on wire",
 		const host = await f.start();
 		const user = await seed(host);
 		const { service } = install(f);
-		const before = await readFile(host.view().sessionFile, "utf8");
+		const before = await readConversationText(host.view().sessionFile, host.view().conversationId);
+
 		const result = await service.reduce("#1");
 		assert.deepEqual(
 			result.accepted.map((item) => item.label),
 			["#1"],
 		);
 		assert.equal((await service.flush()).ok, true);
-		assert.equal(await readFile(host.view().sessionFile, "utf8"), before);
+		assert.equal(await readConversationText(host.view().sessionFile, host.view().conversationId), before);
+
 		await next(host, user, "REDUCED-NEXT");
 		assert.match(wireText(f.requests.at(-1)), /\[#1 omitted\]/);
 		assert.doesNotMatch(wireText(f.requests.at(-1)), /SOURCE-1/);
 		assert.match(wireText(f.requests.at(-1)), /SOURCE-2/);
 		assert.match(wireText(f.requests.at(-1)), /LEADING-SYSTEM/);
-		assert.match(await readFile(host.view().sessionFile, "utf8"), /SOURCE-1/);
+		assert.match(await readConversationText(host.view().sessionFile, host.view().conversationId), /SOURCE-1/);
 	} finally {
 		await f.close();
 	}
@@ -82,11 +139,17 @@ for (const cap of [64, 128]) {
 		try {
 			const host = await f.start();
 			const user = await seed(host);
-			const { binding, service } = install(f, { autoCompress: true, compressionMaxOutputTokens: cap });
-			const before = await readFile(host.view().sessionFile, "utf8");
+			const { binding, service } = install(f, {
+				autoCompress: true,
+				compressionMaxOutputTokens: cap,
+			});
+			const before = await readConversationText(host.view().sessionFile, host.view().conversationId);
+
 			const sourceFrame = binding.readFrame();
-			const firstSource = sourceFrame.projection.find(entry => wireText({ messages: entry.messages }).includes("SOURCE-1")).sourceEntryId;
-			const checkpoint = sourceFrame.projection.find(entry => entry.boundary === "system").sourceEntryId;
+			const firstSource = sourceFrame.projection.find((entry) =>
+				wireText({ messages: entry.messages }).includes("SOURCE-1"),
+			).sourceEntryId;
+			const checkpoint = sourceFrame.projection.find((entry) => entry.boundary === "system").sourceEntryId;
 			await service.compress();
 			assert.deepEqual(
 				f.requests
@@ -94,7 +157,8 @@ for (const cap of [64, 128]) {
 					.map((request) => request.max_tokens),
 				[cap],
 			);
-			assert.equal(await readFile(host.view().sessionFile, "utf8"), before);
+			assert.equal(await readConversationText(host.view().sessionFile, host.view().conversationId), before);
+
 			assert.equal(binding.audit().length, 1);
 			assert.equal((await service.flush()).ok, true);
 			service.configure({ autoCompress: false });
@@ -103,14 +167,17 @@ for (const cap of [64, 128]) {
 			assert.match(wireText(f.requests.at(-1)), /Preserve source decisions/);
 			// Native Durable persists the initial system checkpoint after the first
 			// user. Compression cannot cross that boundary or claim its partial step.
-			const block = binding.readFrame().artifacts.records.find(record => record.type === "block");
+			const block = binding.readFrame().artifacts.records.find((record) => record.type === "block");
 			assert.ok(block?.originalBlockIds.length > 0);
 			assert.equal(block.originalBlockIds.includes(firstSource), false);
 			assert.equal(block.originalBlockIds.includes(checkpoint), false);
 			assert.match(wireText(f.requests.at(-1)), /SOURCE-1/);
 			assert.match(wireText(f.requests.at(-1)), /LEADING-SYSTEM/);
 			assert.doesNotMatch(wireText(f.requests.at(-1)), /SOURCE-2|SOURCE-3/);
-			assert.match(await readFile(host.view().sessionFile, "utf8"), /SOURCE-1|SOURCE-2|SOURCE-3/);
+			assert.match(
+				await readConversationText(host.view().sessionFile, host.view().conversationId),
+				/SOURCE-1|SOURCE-2|SOURCE-3/,
+			);
 		} finally {
 			await f.close();
 		}
@@ -155,7 +222,10 @@ test("installed Dynamite cannot acquire projection from artifact-only grants", a
 	try {
 		const host = await f.start();
 		const owner = host.connect("artifact-only", ["context_artifacts.write"]);
-		owner.activateStrategy({ id: "default-context-strategy", hooks: ["context_artifacts.write"] });
+		owner.activateStrategy({
+			id: "default-context-strategy",
+			hooks: ["context_artifacts.write"],
+		});
 		assert.throws(() => createDynamite(owner.bindStrategy("default-context-strategy")), /real_context/);
 		assert.equal(f.requests.length, 0);
 		assert.throws(() => host.connect("outsider", []).bindStrategy("default-context-strategy"), /owner/);

@@ -1,8 +1,8 @@
 # Durable / MAS bounded compatibility
 
-## Current Conversation-isolated native Compresser trial
+## Original 0.5.0 Conversation-isolated native Compresser trial
 
-The private library pair is `@pakka/dynamite@0.5.0` × exact peer `@pakka/agent@0.7.0`, Pi AI/Chord/Telemetry 1.4.0 and host-bundled Durable 1.4.0-pakka.1. [pairing.json](../integrations/pakka/pairing.json) pins the host archive; [Conversation-isolated verification](verification/COMPRESSOR-CONVERSATION-ISOLATION.md) owns source/installed results and remaining limits. The earlier aggregate-policy trial is retained in [0.4.0-pairing.json](../integrations/pakka/0.4.0-pairing.json); older pairs remain byte-identical in [0.3.0-pairing.json](../integrations/pakka/0.3.0-pairing.json) and [0.2.1-pairing.json](../integrations/pakka/0.2.1-pairing.json).
+The private library pair is `@pakka/dynamite@0.5.0` × exact peer `@pakka/agent@0.7.0`, Pi AI/Chord/Telemetry 1.4.0 and host-bundled Durable 1.4.0-pakka.1. [0.5.0-conversation-pairing.json](../integrations/pakka/0.5.0-conversation-pairing.json) pins the original host archive; [Conversation-isolated verification](verification/COMPRESSOR-CONVERSATION-ISOLATION.md) owns source/installed results and remaining limits. The earlier aggregate-policy trial is retained in [0.4.0-pairing.json](../integrations/pakka/0.4.0-pairing.json); older pairs remain byte-identical in [0.3.0-pairing.json](../integrations/pakka/0.3.0-pairing.json) and [0.2.1-pairing.json](../integrations/pakka/0.2.1-pairing.json).
 
 Bootstrap owns one adapter-local Compresser Session facade, shared across external Hosts. Source-job Conversations retain independent histories and original auxiliary reservations; each Conversation independently owns error counters, incidents, last error and seal. Tolerance exhaustion affects only that Conversation; independent native windows overlap model work and serialize only source-bound artifact commits/unique block allocation. Storage schema v2 rejects implicit migration of unattributed legacy aggregate counts. Unconfirmed child work is quarantined/stopped before new authorized work; true shared-storage uncertainty still closes its storage fault domain. Cross-task P2/P3 combination belongs to a separate asynchronous mechanism. Explicit compressionSession selection requires tool output and a finite request ceiling. The mature single-call and reduction/projection algorithms remain available. This library trial is separate from the historically accepted optional server product; it does not activate that product or imply its new-pair acceptance.
 
@@ -64,3 +64,11 @@ The authoritative functional goals remain Pakka's `docs/DEFERRED-DYNAMITE-COMPAT
 ## Remaining scope
 
 No arbitrary legacy directory import, Pi-native default extension, user-auth discovery, paid model test, TUI/GUI, semantic summary-quality guarantee or OS isolation is introduced. The exact core controls still define provider and worker support. This artifact does not automatically install itself in server/worker profiles. The separate approved product selects initial persistent members only; it excludes worker/dynamic-child provisioning and default activation. Do not declare DC-12 or the whole compatibility migration complete from source tests alone.
+
+## SQLite work and checkpoint development pair
+
+The current [development pairing](../integrations/pakka/pairing.json) identifies the audited SQLite host archive explicitly; original trial hashes above remain historical identities. [Persistence state](state/persistence.md), [port mapping](ENGINE-PORTS.md) and [formation/tasks](changes/sqlite-persistence.md) define the adopted work contract.
+
+Session and Compresser use SQLite/WAL/FULL. Promise-based append confirms run/block, P1–P4, exact adoption and checkpoint atomically. Fixed configuration, source versions, model position and finite allowance survive restart. Complete sealed results resume local work; unknown requests keep their original reservation. Source-local authority, Conversation-local counters and seals, window HTTP overlap and batch close responsibility are retained.
+
+The new library tests cover actual SQLite commit delay, fixed-plan preparation, sealed-result adoption, exact fallback continuation and native P1–P4 envelope recovery. The complete independent installation matrix is version/hash scoped in the pairing and host tasks; source tests are not substituted for it.

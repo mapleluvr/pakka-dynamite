@@ -1,26 +1,110 @@
-import { createDynamite, createDynamiteTool, DynamiteRuntime, type DynamiteOptions, type DynamiteService, type HostBase, type HostView, type RuntimeFrame, type RuntimeLifecycle, type RuntimePorts, type CompressionScope, type CompressionJob, type ProjectionResult, type SummaryRange, type InferenceRequest, type AppendReceipt, type MessageLike, type RunRecord } from "@pakka/dynamite";
-import { createCompresserSession, type CompresserSession, type CompresserSessionOptions, type CompresserSnapshot, type SourceJob, type BashExecutionRenderPatch, type HostOptions, type StrategyBinding } from "@pakka/agent";
+import {
+	createDynamite,
+	createDynamiteTool,
+	DynamiteRuntime,
+	type DynamiteOptions,
+	type DynamiteService,
+	type HostBase,
+	type HostView,
+	type RuntimeFrame,
+	type RuntimeLifecycle,
+	type RuntimePorts,
+	type CompressionScope,
+	type CompressionJob,
+	type ProjectionResult,
+	type SummaryRange,
+	type InferenceRequest,
+	type AppendReceipt,
+	type MessageLike,
+	type RunRecord,
+} from "@pakka/dynamite";
+import {
+	createCompresserSession,
+	type CompresserSession,
+	type CompresserSessionOptions,
+	type CompresserSnapshot,
+	type SourceJob,
+	type BashExecutionRenderPatch,
+	type HostOptions,
+	type StrategyBinding,
+} from "@pakka/agent";
 
 export function install(binding: StrategyBinding, options: DynamiteOptions): DynamiteService {
 	const service = createDynamite(binding, options);
 	const tool: NonNullable<HostOptions["tools"]>[number] = createDynamiteTool(() => service);
 	void tool;
-	service.configure({ compressionModel: "summary", compressionMaxOutputTokens: 64, compressionFormat: "tool" });
+	service.configure({
+		compressionModel: "summary",
+		compressionMaxOutputTokens: 64,
+		compressionFormat: "tool",
+	});
 	void service.artifacts();
 	void service.reduce("#1");
 	void service.flush();
 	void service.status();
 	void service.waitForCompression();
+	void service.recover();
 	return service;
 }
-export function construct(base: HostBase): DynamiteRuntime { return new DynamiteRuntime(base); }
-export async function nativeBootstrap(options: CompresserSessionOptions): Promise<CompresserSession> { return createCompresserSession(options); }
-export async function nativeSnapshot(session: CompresserSession): Promise<CompresserSnapshot> { return session.snapshot(); }
-export function nativeConversationPolicy(row: CompresserSnapshot["conversations"][number]): [number, number, boolean, CompresserSnapshot["lastError"]] { return [row.toolErrors, row.unresolvedErrors, row.sealed, row.lastError]; }
-export function nativeInstall(binding: StrategyBinding): DynamiteService { return createDynamite(binding, { compressionSession: { maxCalls: 8 }, config: { compressionFormat: "tool", compressionFallbackModels: [], compressionFallbackToSessionModel: false } }); }
-export type NativePort = [Parameters<SourceJob["converse"]>, ReturnType<SourceJob["converse"]>, NonNullable<HostOptions["inference"]>["compresserSession"]];
-export type PortSurface = [HostView, RuntimeFrame, RuntimeLifecycle, RuntimePorts, CompressionScope, CompressionJob, ProjectionResult, SummaryRange, InferenceRequest, AppendReceipt, MessageLike, RunRecord];
+export function construct(base: HostBase): DynamiteRuntime {
+	return new DynamiteRuntime(base);
+}
+export async function nativeBootstrap(options: CompresserSessionOptions): Promise<CompresserSession> {
+	return createCompresserSession(options);
+}
+export async function nativeSnapshot(session: CompresserSession): Promise<CompresserSnapshot> {
+	return session.snapshot();
+}
+export function nativeConversationPolicy(
+	row: CompresserSnapshot["conversations"][number],
+): [number, number, boolean, CompresserSnapshot["lastError"]] {
+	return [row.toolErrors, row.unresolvedErrors, row.sealed, row.lastError];
+}
+export function nativeInstall(binding: StrategyBinding): DynamiteService {
+	return createDynamite(binding, {
+		compressionSession: { maxCalls: 8 },
+		config: {
+			compressionFormat: "tool",
+			compressionFallbackModels: [],
+			compressionFallbackToSessionModel: false,
+		},
+	});
+}
+export type NativePort = [
+	Parameters<SourceJob["converse"]>,
+	ReturnType<SourceJob["converse"]>,
+	NonNullable<HostOptions["inference"]>["compresserSession"],
+];
+export type DurableWorkPort = [
+	SourceJob["prepare"],
+	StrategyBinding["pendingWork"],
+	StrategyBinding["restoreJob"],
+	StrategyBinding["readWorkFrame"],
+	ReturnType<StrategyBinding["artifacts"]["append"]>,
+	ReturnType<StrategyBinding["artifacts"]["receipt"]>,
+];
+export type PortSurface = [
+	HostView,
+	RuntimeFrame,
+	RuntimeLifecycle,
+	RuntimePorts,
+	CompressionScope,
+	CompressionJob,
+	ProjectionResult,
+	SummaryRange,
+	InferenceRequest,
+	AppendReceipt,
+	MessageLike,
+	RunRecord,
+];
 export const renderPatch: BashExecutionRenderPatch = {
-	kind: "bashExecution", sourceEntryId: "source", messageIndex: 0,
-	command: "DISPLAY", output: "", cancelled: false, truncated: false, fullOutputPath: null, exitCode: 0,
+	kind: "bashExecution",
+	sourceEntryId: "source",
+	messageIndex: 0,
+	command: "DISPLAY",
+	output: "",
+	cancelled: false,
+	truncated: false,
+	fullOutputPath: null,
+	exitCode: 0,
 };
