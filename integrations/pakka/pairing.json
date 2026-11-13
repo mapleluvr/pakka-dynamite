@@ -1,35 +1,35 @@
 {
-	"schema": "pakka-dynamite.pairing.v1",
-	"status": "development-sqlite-persistence",
-	"host": {
-		"package": "@pakka/agent",
-		"version": "0.7.0",
-		"sourceBaseline": "ec173fd0deae487ae7664a1575c1f76de27e0913",
-		"sourceChange": "adopt-dynamite-sqlite-persistence",
-		"workingTree": true,
-		"tarballSha256": "3cd81e13ed3dc173e4108a472a5ce5c45c0e90ca7c7520cd6afd04c60b770c82",
-		"durableVersion": "1.4.0-pakka.1"
-	},
-	"strategy": {
-		"package": "@pakka/dynamite",
-		"version": "0.5.0",
-		"baselineCommit": "5ec402f3d84a539163ca932b5f98bcd0253de7f8",
-		"sourceChange": "adopt-dynamite-sqlite-persistence",
-		"workingTree": true
-	},
-	"installedTests": 73,
-	"requiredSuites": [
-		"durable.test.mjs",
-		"durable-artifacts.test.mjs",
-		"durable-managed.test.mjs",
-		"durable-inference-boundary.test.mjs",
-		"durable-compresser-session.test.mjs",
-		"durable-persistence.test.mjs",
-		"durable-work.test.mjs",
-		"durable-retry.test.mjs",
-		"durable-native-recovery.test.mjs",
-		"pakka.test.mjs",
-		"pakka-boundaries.test.mjs",
-		"pakka-review.test.mjs"
-	]
+  "schema": "pakka-dynamite.pairing.v1",
+  "status": "development-history-book",
+  "host": {
+    "package": "@pakka/agent",
+    "version": "0.7.0",
+    "sourceBaseline": "cc1cdd8aead42cd0afe018c75973f09fd369184d",
+    "sourceChange": "add-history-book",
+    "workingTree": true,
+    "tarballSha256": "ce2c97aee1e42e59ee519059477486878eee131773ba26a150a052003e17af0d",
+    "durableVersion": "1.4.0-pakka.3"
+  },
+  "strategy": {
+    "package": "@pakka/dynamite",
+    "version": "0.5.0",
+    "baselineCommit": "e074c14c15b423f4b094d11c1e94a297fa99c116",
+    "sourceChange": "add-history-book",
+    "workingTree": true
+  },
+  "installedTests": 73,
+  "requiredSuites": [
+    "durable.test.mjs",
+    "durable-artifacts.test.mjs",
+    "durable-managed.test.mjs",
+    "durable-inference-boundary.test.mjs",
+    "durable-compresser-session.test.mjs",
+    "durable-persistence.test.mjs",
+    "durable-work.test.mjs",
+    "durable-retry.test.mjs",
+    "durable-native-recovery.test.mjs",
+    "pakka.test.mjs",
+    "pakka-boundaries.test.mjs",
+    "pakka-review.test.mjs"
+  ]
 }

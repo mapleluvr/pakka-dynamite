@@ -1,61 +1,67 @@
 {
-	"name": "@pakka/dynamite",
-	"private": true,
-	"version": "0.5.0",
-	"description": "Headless Dynamite strategy engine for a governed Pakka host.",
-	"type": "module",
-	"main": "./dist/index.js",
-	"types": "./dist/index.d.ts",
-	"exports": {
-		".": {
-			"types": "./dist/index.d.ts",
-			"import": "./dist/index.js"
-		}
-	},
-	"files": [
-		"dist/**",
-		"docs/OVERVIEW.md",
-		"docs/ENGINE-PORTS.md",
-		"docs/state/artifacts.md",
-		"docs/state/persistence.md",
-		"docs/changes/sqlite-persistence.md",
-		"docs/DURABLE-COMPATIBILITY.md",
-		"docs/DURABLE-LIBRARY-ACCEPTANCE.md",
-		"integrations/pakka/pairing.json",
-		"integrations/pakka/0.2.1-pairing.json",
-		"integrations/pakka/0.3.0-pairing.json",
-		"integrations/pakka/0.4.0-initial-trial-pairing.json",
-		"integrations/pakka/0.4.0-pairing.json",
-		"integrations/pakka/0.5.0-conversation-pairing.json",
-		"examples/headless.mjs",
-		"examples/local-pakka.mjs",
-		"README.md"
-	],
-	"scripts": {
-		"bootstrap:host": "node scripts/bootstrap-host.mjs",
-		"test": "node scripts/test.mjs",
-		"test:integration": "node scripts/test.mjs --integration",
-		"typecheck": "tsc --noEmit",
-		"build": "tsc -p tsconfig.build.json",
-		"example": "node examples/headless.mjs",
-		"example:pakka": "node examples/local-pakka.mjs",
-		"smoke:package": "npm run build && node scripts/package-smoke.mjs",
-		"pack:check": "npm pack --dry-run"
-	},
-	"peerDependencies": {
-		"@pakka/agent": "0.7.0"
-	},
-	"devDependencies": {
-		"@earendil-works/chord": "1.4.0",
-		"@earendil-works/pi-agent-core": "1.4.0",
-		"@earendil-works/pi-ai": "1.4.0",
-		"@earendil-works/pi-codemode": "1.4.0",
-		"@earendil-works/pi-coding-agent": "1.4.0",
-		"@earendil-works/pi-mcp": "1.4.0",
-		"@earendil-works/pi-telemetry": "1.4.0",
-		"@earendil-works/pi-tui": "1.4.0",
-		"@pakka/agent": "file:artifacts/dependencies/pakka-agent-0.7.0.tgz",
-		"@types/node": "26.6.4",
-		"typescript": "7.0.2"
-	}
+  "name": "@pakka/dynamite",
+  "private": true,
+  "version": "0.5.0",
+  "description": "Headless Dynamite strategy engine for a governed Pakka host.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist/**",
+    "docs/OVERVIEW.md",
+    "docs/ENGINE-PORTS.md",
+    "docs/HISTORY-BOOK.md",
+    "docs/state/history-book.md",
+    "docs/changes/history-book.md",
+    "docs/state/artifacts.md",
+    "docs/state/persistence.md",
+    "docs/changes/sqlite-persistence.md",
+    "docs/DURABLE-COMPATIBILITY.md",
+    "docs/DURABLE-LIBRARY-ACCEPTANCE.md",
+    "integrations/pakka/pairing.json",
+    "integrations/pakka/0.2.1-pairing.json",
+    "integrations/pakka/0.3.0-pairing.json",
+    "integrations/pakka/0.4.0-initial-trial-pairing.json",
+    "integrations/pakka/0.4.0-pairing.json",
+    "integrations/pakka/0.5.0-conversation-pairing.json",
+    "integrations/pakka/0.5.0-sqlite-pairing.json",
+    "examples/headless.mjs",
+    "examples/history-book.mjs",
+    "examples/local-pakka.mjs",
+    "README.md"
+  ],
+  "scripts": {
+    "bootstrap:host": "node scripts/bootstrap-host.mjs",
+    "test": "node scripts/test.mjs",
+    "test:integration": "node scripts/test.mjs --integration",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json",
+    "example": "node examples/headless.mjs",
+    "example:pakka": "node examples/local-pakka.mjs",
+    "example:history": "node examples/history-book.mjs",
+    "smoke:package": "npm run build && node scripts/package-smoke.mjs",
+    "pack:check": "npm pack --dry-run"
+  },
+  "peerDependencies": {
+    "@pakka/agent": "0.7.0"
+  },
+  "devDependencies": {
+    "@earendil-works/chord": "1.4.0",
+    "@earendil-works/pi-agent-core": "1.4.0",
+    "@earendil-works/pi-ai": "1.4.0",
+    "@earendil-works/pi-codemode": "1.4.0",
+    "@earendil-works/pi-coding-agent": "1.4.0",
+    "@earendil-works/pi-mcp": "1.4.0",
+    "@earendil-works/pi-telemetry": "1.4.0",
+    "@earendil-works/pi-tui": "1.4.0",
+    "@pakka/agent": "file:artifacts/dependencies/pakka-agent-0.7.0.tgz",
+    "@types/node": "26.6.4",
+    "typescript": "7.0.2"
+  }
 }

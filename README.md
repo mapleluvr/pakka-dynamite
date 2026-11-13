@@ -14,15 +14,29 @@ npm install --ignore-scripts /path/to/pakka-agent-0.7.0.tgz /path/to/pakka-dynam
 The host is an exact peer, not a bundled mutable session or duplicated declaration contract. Bootstrap retains endpoints, credentials, model policies and `Host`; Dynamite receives only a principal-bound `StrategyBinding`. The same service can bind a managed Conversation Host. Install one service per Conversation, never share a binding between members. See [Durable compatibility and acceptance](docs/DURABLE-COMPATIBILITY.md).
 
 ```ts
-import { createDynamite, createDynamiteTool, DEFAULT_STRATEGY_ID } from "@pakka/dynamite";
+import {
+  createDynamite,
+  createDynamiteTool,
+  DEFAULT_STRATEGY_ID,
+} from "@pakka/dynamite";
 import { createHost } from "@pakka/agent";
 
 let service;
 // Supply trusted cwd/dataDir/endpoint/model/apiKey and optional finite inference
 // models/policies at your composition root, never to the strategy.
-const host = await createHost({ ...trustedHostOptions, tools: [createDynamiteTool(() => service)] });
-const owner = host.connect("dynamite", ["real_context.write", "context_artifacts.write", "model.infer"]);
-owner.activateStrategy({ id: DEFAULT_STRATEGY_ID, hooks: ["real_context.write", "context_artifacts.write"] });
+const host = await createHost({
+  ...trustedHostOptions,
+  tools: [createDynamiteTool(() => service)],
+});
+const owner = host.connect("dynamite", [
+  "real_context.write",
+  "context_artifacts.write",
+  "model.infer",
+]);
+owner.activateStrategy({
+  id: DEFAULT_STRATEGY_ID,
+  hooks: ["real_context.write", "context_artifacts.write"],
+});
 service = createDynamite(owner.bindStrategy(DEFAULT_STRATEGY_ID));
 await service.reduce("#1,#3-5"); // queue only; protected/newest entries wait
 await service.flush(); // apply countable items and ready candidates
@@ -48,14 +62,24 @@ Source/content-version edits, navigation ABA, generation/lease changes, shutdown
 Explicitly select `compressionFormat: "tool"` to generate P1 and source-linked P2/P3/P4 in one governed auxiliary request:
 
 ```ts
-service.configure({ autoCompress: true, compressionModel: "summary", compressionFormat: "tool" });
+service.configure({
+  autoCompress: true,
+  compressionModel: "summary",
+  compressionFormat: "tool",
+});
 await service.compress();
 const artifacts = await service.artifacts();
 ```
 
 The `submit_compaction` declaration requires a summary, local graphs with annotations, recognition clues and unresolved information. The host binds the fixed source scope and exact inference receipt; the strategy checks graph links, source references, field bounds and total bytes before persisting the run/block together. `artifacts()` returns frozen current-branch records with original source/context fingerprints and versions, plus `sourceStatus: "current" | "stale"`; it performs no inference. Only P1 enters the next main request on trigger/flush. Reduce can remove that P1 while its sidecars remain queryable.
 
-The default `compressionFormat: "text"` retains text-only generation. A Tool Calling submission demonstrates mechanical production, provenance and persistence; it does not prove semantic summary quality or graph causality. Graph merging, autonomous navigation and semantic validation have their own research scope. Exact fields and limits are in [the artifact contract](docs/state/artifacts.md).
+The default `compressionFormat: "text"` retains text-only generation. A Tool Calling submission demonstrates mechanical production, provenance and persistence; it does not prove semantic summary quality or graph causality. The opt-in Historian can propose evidence-linked Book changes; free-form semantic quality and causal correctness remain separate evaluation questions. Exact fields and limits are in [the artifact contract](docs/state/artifacts.md).
+
+## Independent History Book And Opt-in Historian
+
+Dynamite owns the History Book read/edit service and ordinary Agent tools. Book roots, immutable entity/provenance indexes, old revisions, annotations and receipts stay in the source business SQLite. It works without Memo or a running Historian. Run `npm run example:history` for a local passive edit/reopen example.
+
+`createHistorian` explicitly consumes committed structured P2/P3/P4 bundles through the paged artifact feed. It uses a separate host-owned `createHistorianSession`, one finite native Conversation per merge, and original-result reconciliation. Agent edits win version conflicts; an unknown result is never replaced by a fresh submission. A fixed source provider exposes Book and original entry ranges to optional Memo/Patchouli consumers. See [History Book usage and resource contracts](docs/HISTORY-BOOK.md).
 
 ## Native Compresser Trial
 
@@ -65,20 +89,31 @@ The native driver is an explicit alternative to primitive single-call attempts. 
 import { createCompresserSession, createHost } from "@pakka/agent";
 
 const compresser = await createCompresserSession({
-	storageDir: "/absolute/path/to/compresser",
-	toolCallingTolerance: 3,
-	unresolvedErrorTolerance: 4,
+  storageDir: "/absolute/path/to/compresser",
+  toolCallingTolerance: 3,
+  unresolvedErrorTolerance: 4,
 });
 const host = await createHost({
-	...trustedHostOptions,
-	inference: { ...trustedHostOptions.inference, compresserSession: compresser },
+  ...trustedHostOptions,
+  inference: { ...trustedHostOptions.inference, compresserSession: compresser },
 });
-const owner = host.connect("dynamite", ["real_context.write", "context_artifacts.write", "model.infer"]);
-owner.activateStrategy({ id: DEFAULT_STRATEGY_ID, hooks: ["real_context.write", "context_artifacts.write"] });
+const owner = host.connect("dynamite", [
+  "real_context.write",
+  "context_artifacts.write",
+  "model.infer",
+]);
+owner.activateStrategy({
+  id: DEFAULT_STRATEGY_ID,
+  hooks: ["real_context.write", "context_artifacts.write"],
+});
 const binding = owner.bindStrategy(DEFAULT_STRATEGY_ID);
 const service = createDynamite(binding, {
-	config: { autoCompress: true, compressionModel: "summary", compressionFormat: "tool" },
-	compressionSession: { maxCalls: 8 },
+  config: {
+    autoCompress: true,
+    compressionModel: "summary",
+    compressionFormat: "tool",
+  },
+  compressionSession: { maxCalls: 8 },
 });
 // After the business history contains an eligible compression window:
 await service.compress();
@@ -115,7 +150,7 @@ npm run example:pakka
 
 The bootstrap uses Pakka's audited `pack:agent` staging for a supplied checkout, or inspects a supplied audited tarball, then stages it under ignored `artifacts/dependencies/`. A direct workspace pack bypassing the guard is rejected because its Durable dependency is a build-only `file:` input. [The development pairing](integrations/pakka/pairing.json) pins this new host SHA; the historical `0.2.1 × 0.5.0` and `0.3.0 × 0.5.1` pairs are retained unchanged in [0.2.1-pairing.json](integrations/pakka/0.2.1-pairing.json) and [0.3.0-pairing.json](integrations/pakka/0.3.0-pairing.json); the earlier aggregate-policy trial remains in [0.4.0-pairing.json](integrations/pakka/0.4.0-pairing.json), and the original 0.5.0 Conversation trial is fixed in [0.5.0-conversation-pairing.json](integrations/pakka/0.5.0-conversation-pairing.json). A new host archive must be explicitly rebased with evidence; a different archive is rejected before staged evidence is overwritten. `package-lock.json` independently pins those exact bytes. When intentionally accepting new host bytes, first rebase the pairing with new acceptance evidence while retaining the historical pair, then refresh with `npm install --package-lock-only --ignore-scripts --no-audit --no-fund --save-dev @pakka/agent@file:artifacts/dependencies/pakka-agent-0.7.0.tgz`, review the changed integrity, then run `npm ci`. Plain lock-only install may retain an old hash for the same file path; explicitly reinstalling the named DEV dependency reads the new bytes. A mismatch is an installation failure, not something to bypass. No migration-worktree path is committed.
 
-The package smoke builds Dynamite and consumes the exact audited host tarball used by development (SHA-256 must match both pairing and staging provenance), installs both into a separate temporary consumer with its own dependencies, compiles real public declarations, and runs the complete local HTTP Dynamite integration matrix against installed compiled exports plus the host's independent cut/artifact/inference smoke. The current host cohort and source/installed regression are recorded in [the Conversation-isolated trial](docs/verification/COMPRESSOR-CONVERSATION-ISOLATION.md), separately from historical M6 acceptance. The production Pi cohort comprises AI/Chord/Telemetry **1.4.0**, bundled **pi-durable 1.4.0-pakka.1**, and its required **pi-codemode 1.4.0** dependency. The pi-coding-agent oracle, pi-agent-core, pi-tui and pi-mcp must be absent; the Compresser declares only its controlled submission tool. It preserves requests, SQLite/WAL, storage descriptors and writer evidence in ignored/temp artifacts; logical record assertions use public Storage and consistent backup rather than raw main-file bytes. Package artifacts, `node_modules` and dev tarballs are never bundled. Valid devDependency metadata remains in the manifest, but consumers need only the exact peer and its normal dependencies.
+The package smoke builds Dynamite and consumes the exact audited host tarball used by development (SHA-256 must match both pairing and staging provenance), installs both into a separate temporary consumer with its own dependencies, compiles real public declarations, and runs the complete local HTTP Dynamite integration matrix against installed compiled exports plus the host's independent cut/artifact/inference smoke. The current host cohort and source/installed regression are recorded in [the Conversation-isolated trial](docs/verification/COMPRESSOR-CONVERSATION-ISOLATION.md), separately from historical M6 acceptance. The production Pi cohort comprises AI/Chord/Telemetry **1.4.0**, bundled **pi-durable 1.4.0-pakka.3**, and its required **pi-codemode 1.4.0** dependency. The pi-coding-agent oracle, pi-agent-core, pi-tui and pi-mcp must be absent; the Compresser declares only its controlled submission tool. It preserves requests, SQLite/WAL, storage descriptors and writer evidence in ignored/temp artifacts; logical record assertions use public Storage and consistent backup rather than raw main-file bytes. Package artifacts, `node_modules` and dev tarballs are never bundled. Valid devDependency metadata remains in the manifest, but consumers need only the exact peer and its normal dependencies.
 
 The pure injected engine remains available as `DynamiteRuntime`; [`docs/ENGINE-PORTS.md`](docs/ENGINE-PORTS.md) and `examples/headless.mjs` describe that lower-level contract. Historical Pi acquisition helpers are test-only, not an installation path.
 
