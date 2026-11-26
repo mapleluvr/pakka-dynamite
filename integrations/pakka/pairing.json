@@ -11,7 +11,7 @@
   "strategy": {
     "package": "@pakka/dynamite",
     "version": "0.5.0",
-    "runtimeSourceCommit": "445f7063dd6585b692c9f3877a58618a6117bbc8"
+    "runtimeSourceCommit": "a8ed9b39f001aa8bafd235ab1efbaa3dc43b3bfc"
   },
   "installedTests": 73,
   "requiredSuites": [
