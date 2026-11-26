@@ -47,6 +47,12 @@ test("Historian passive status rechecks own authority after its records helper r
         throw Error("Passive status must not open execution resources");
       },
     });
+    const passive = service.book.connect({ id: "reader", check() {} });
+    passive.checkEvidence([]);
+    assert.throws(
+      () => passive.checkEvidence([{ artifactId: "fixed", version: 1 }]),
+      { code: "denied" },
+    );
     await service.enable({ from: "future" });
     assert.equal((await service.status()).mode, "enabled");
     revoked = true;

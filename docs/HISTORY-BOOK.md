@@ -26,8 +26,7 @@ const book = createHistoryBookService({
   validateEvidence: (actorId, ref) => resolveExactEvidence(actorId, ref),
 });
 const client = book.connect({ id: actorId, check: checkCurrentActor });
-const head = await client.open();
-const first = await client.list({ revision: head.revision, limit: 16 });
+const first = await client.list({ limit: 16 }); // 空 Book 返回 revision: 0, items: []
 ```
 
 `source` 是 Book 的持久身份；宿主为它选择固定业务 namespace。Actor 的 `check` 与服务授权一起运行，不能把外部请求中的角色字段当作授权。只有未创建的 Book 返回 revision 0；读取已发布旧版本必须传明确的正整数修订。
@@ -68,6 +67,13 @@ const historian = createHistorian({
   namespace: "history-books",
   actor: { id: "historian", check: checkCurrentHistorian },
   check: (actorId, action) => checkCurrentHistoryPermission(actorId, action),
+  checkEvidence(actorId, target) {
+    if (target.kind === "artifact") {
+      requireArtifactRead(actorId, source, strategyId, target.artifactId, target.version);
+    } else {
+      requireArchivedEntryRead(actorId, source, target.entryId, target.contentVersion);
+    }
+  },
   modelKey: "history",
   maxCalls: 3,
   maxAttempts: 100,
@@ -89,6 +95,12 @@ await native?.close(); // Bootstrap owns the shared native container.
 
 同一个 Book 在同一 Runtime 上只能有一个控制器。它的 `book` 就是上面的独立 Book 服务，停止自动执行后仍可获准读取与编辑。多个不同 Book 可共享同一个独立 Historian Session，但每个有限工作使用自己的原生 Conversation；不要混用 Compresser Session。
 
+`check` 管 Book 和控制器的当前操作；`checkEvidence` 对绑定来源中的实际材料另外作同步决定：成功不返回值，拒绝则抛错。artifact 以 Book 使用的 `artifactId/version` 定位，可带 `locator`；archive-entry 使用固定 `entryId/contentVersion`。读取原文同时需要其定位产物与实际 archive 版本的许可。普通章节和已保存引文不触发这些目标检查。省略 `checkEvidence` 不授予材料读权，仍可操作无须解析材料的 Book 内容。
+
+**整来源同权部署**可显式设 `checkEvidence: "source-read"`，让每个目标继续使用当前 `check(actorId,"read")`。旧的 uniform-only Dynamite 归档没有目标回调，不能通过向它传入新字段获得分权保证；分权部署须固定包含新实现的 Dynamite 归档。Agent 不需升级。原同权宿主升级 Dynamite 时应显式选择同权，而不是让省略选项默许读取。
+
+分权部署在返回的原文 locator 中同时固定位置及 archive 身份，实际读取时再与固定产物中的位置核对；这样最终同步复查不查库、不缓存正文。旧短位置在显式同权模式保持原样。由同权切换为分权时，Book 中的旧引文仍按原样可读，但不能仅凭旧短位置批准某条原文：从同一固定父产物的来源页重新取带身份的位置，按需重取下游导航地址；不要把原存储或既有回执迁成新版本。
+
 启用方式必须明确选择：
 
 - `future`：从当前产物水位之后处理；已停用区间不隐式回填。
@@ -97,7 +109,7 @@ await native?.close(); // Bootstrap owns the shared native container.
 
 `pause()` 保留进度，`disable()` 结束自动执行区间。每次执行在首次异步状态读取前建立取消信号；此时调用暂停或停止也能阻止新请求。普通重开只恢复可读数据；重新执行仍需 `pump/start` 和当前权限。控制器按持久产物流补扫，不依赖通知必达。P1-only 输入区间被记录并跳过，只有真实的 verified 结构化 P2/P3/P4 bundle 进入模型读取集。
 
-每批保存精确产物引用、Book 基版、候选读取集、提示和输出 schema，再以 CAS 取得执行资格。默认每批最多 8 个产物，先查来源重叠，再补充少量导航上下文，总计最多 16 个既有实体。模型给出完整变更候选；确定性代码检查 schema、来源、命名空间、图链接及预算。它不把字面相同当作语义校验。
+每批保存精确产物引用、Book 基版、候选读取集、提示和输出 schema，再以 CAS 取得执行资格。每次新请求（含原 child 的有限修正）通过宿主的请求 guard 复查执行许可、Book 读权和提示中实际展开的每个产物。仅在既有章节中作引文的原文不因此成为模型读集。重开从原固定提示的 `batch` 核对发送材料，无新增 plan 字段或重新生成；缺少可核对材料时不发送。默认每批最多 8 个产物，先查来源重叠，再补充少量导航上下文，总计最多 16 个既有实体。模型给出完整变更候选；确定性代码检查 schema、来源、命名空间、图链接及预算。它不把字面相同当作语义校验。
 
 Book 新版本、输入 checkpoint、工作完成、原结果采纳回执和已消费 bundle 指纹同事务确认。Agent 编辑抢先提交时，旧候选保留并返回 blocked。管理者可通过 `resolve({requestId,workId,action:"rebase",reason,acknowledgeUnknown:false})` 退休已知候选，再按新基版形成新有限工作。原结果未知时不能 rebase；先查原 child，仍不可确认时只能保留阻塞，或用 `action:"skip",acknowledgeUnknown:true` 明确记录缺口。跳过不退款、不删除旧执行史；业务确认与原生活跃目录清理通过稳定身份恢复。
 

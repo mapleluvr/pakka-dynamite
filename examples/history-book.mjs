@@ -43,6 +43,11 @@ try {
     }).connect({ id: "operator", check() {} });
   };
   let client = open();
+  assert.deepEqual(await client.list({ limit: 16 }), {
+    revision: 0,
+    items: [],
+    cursor: null,
+  });
   const entry = {
     id: "observation",
     kind: "note",

@@ -105,6 +105,7 @@ test("Historian opt-in keeps passive Book use independent, explicitly catches up
         if (action === "execute" && !executionAllowed)
           throw Error("Execute revoked");
       },
+      checkEvidence: "source-read",
       modelKey: "history",
       maxCalls: 2,
       maxAttempts: 8,

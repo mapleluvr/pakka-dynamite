@@ -174,6 +174,14 @@ test("real Compresser sidecars feed Historian, source expansion and old Book rea
       },
       compressionSession: { maxCalls: 2 },
     });
+    const checked = [];
+    const targetPolicy = (actorId, target) => {
+      checked.push({ actorId, target });
+      if (actorId === "catalog-reader" && target.kind === "archive-entry")
+        throw Error(
+          "This reader can inspect artifacts but not archived messages",
+        );
+    };
     service = createHistorian({
       runtime,
       source,
@@ -181,6 +189,7 @@ test("real Compresser sidecars feed Historian, source expansion and old Book rea
       namespace: "books",
       actor: { id: "historian", check() {} },
       check() {},
+      checkEvidence: targetPolicy,
       modelKey: "history",
       maxCalls: 2,
       maxAttempts: 8,
@@ -229,6 +238,41 @@ test("real Compresser sidecars feed Historian, source expansion and old Book rea
       limit: 16384,
     });
     assert.match(original.text, /SOURCE-|MAIN-ANSWER/);
+    const slot = historianInput.batch[0].record;
+    assert.ok(
+      checked.some(
+        ({ actorId, target }) =>
+          actorId === "reader" &&
+          target.kind === "archive-entry" &&
+          target.entryId === slot.originalBlockIds[0] &&
+          target.contentVersion === slot.sourceContentVersions[0],
+      ),
+    );
+    const restricted = service.book.connect({
+      id: "catalog-reader",
+      check() {},
+    });
+    assert.deepEqual(
+      await restricted.read({ revision: 1, id: graph.id }),
+      graph,
+    );
+    assert.deepEqual(
+      await restricted.source({ ref: graph.sources[0], limit: 16384 }),
+      actual,
+    );
+    await assert.rejects(restricted.source({ ref: actual.sources[0] }), {
+      code: "denied",
+    });
+    checked.length = 0;
+    client.checkPublication(original);
+    assert.ok(
+      checked.some(
+        ({ target }) =>
+          target.kind === "archive-entry" &&
+          target.entryId === slot.originalBlockIds[0] &&
+          target.contentVersion === slot.sourceContentVersions[0],
+      ),
+    );
     const priorGraphId = graph.id,
       priorMaterial = historianInput.batch[0].record;
     const artifactHead = await runtime
@@ -281,20 +325,22 @@ test("real Compresser sidecars feed Historian, source expansion and old Book rea
       reopenSessionFile: file,
       observation: "lazy",
     });
-    service = createHistorian({
+    const passiveOptions = {
       runtime,
       source: runtime.view().conversations[0],
       strategyId: DEFAULT_STRATEGY_ID,
       namespace: "books",
       actor: { id: "historian", check() {} },
       check() {},
+      checkEvidence: targetPolicy,
       modelKey: "history",
       maxCalls: 2,
       maxAttempts: 8,
       openSession: async () => {
         throw Error("Passive Book must not open a producer");
       },
-    });
+    };
+    service = createHistorian(passiveOptions);
     const reopened = service.book.connect({ id: "reader", check() {} });
     assert.deepEqual(await reopened.read({ revision: 1, id: graph.id }), graph);
     assert.equal(
@@ -305,6 +351,20 @@ test("real Compresser sidecars feed Historian, source expansion and old Book rea
       await reopened.source({ ref: actual.sources[0], limit: 16384 }),
       original,
     );
+    await service.close();
+    service = createHistorian({
+      ...passiveOptions,
+      checkEvidence: "source-read",
+    });
+    const uniformReader = service.book.connect({ id: "reader", check() {} });
+    const legacy = (await uniformReader.source({ ref: graph.sources[0] }))
+      .sources[0];
+    assert.equal(legacy.locator, "@original:target:0");
+    assert.equal(
+      (await uniformReader.source({ ref: legacy, limit: 16384 })).text,
+      original.text,
+    );
+    assert.throws(() => reopened.checkEvidence([legacy]), { code: "denied" });
     assert.equal(f.requests.length, count);
   } finally {
     compression?.dispose();

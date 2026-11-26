@@ -1,4 +1,5 @@
 /** Governed default Pakka service and host-neutral async engine exports. */
+export type { HistorianEvidenceTarget } from "./src/historian-evidence.ts";
 export { createHistorian } from "./src/historian.ts";
 export type {
   Historian,

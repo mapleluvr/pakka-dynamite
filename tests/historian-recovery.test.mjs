@@ -34,7 +34,7 @@ function answer(payload) {
     },
   };
 }
-async function setup(reply) {
+async function setup(reply, configure = () => ({})) {
   const f = await fixture("historian-recovery", reply);
   const config = {
     cwd: f.cwd,
@@ -83,6 +83,8 @@ async function setup(reply) {
       namespace: "history-books",
       actor: { id: "historian", check() {} },
       check() {},
+      checkEvidence: "source-read",
+      ...configure(runtime),
       modelKey: "history",
       maxCalls: 2,
       maxAttempts: 8,
@@ -293,6 +295,88 @@ test("paused uncertain native work is never resent on reopen; an acknowledged sk
     assert.equal(page.items.length, 0);
   } finally {
     release.resolve();
+    await f.close();
+  }
+});
+
+test("reopened planned work checks execute, Book and only the actual batch at each request sink", async () => {
+  let probe = false,
+    original,
+    refuse,
+    checked;
+  const sink = [];
+  const f = await setup(answer, (runtime) => ({
+    check(_actorId, action) {
+      if (refuse === action) throw Error("policy refused");
+      checked?.add(action);
+    },
+    checkEvidence(_actorId, target) {
+      if (refuse === target.artifactId) throw Error("policy refused");
+      checked?.add(target.artifactId);
+    },
+    runtime: {
+      ...runtime,
+      historicalWork(options) {
+        const work = runtime.historicalWork(options);
+        if (!probe) return work;
+        return {
+          async prepare(plan, guard) {
+            if (!original) {
+              original = plan;
+              throw Error("Test stops after the business plan is durable");
+            }
+            assert.deepEqual(
+              plan,
+              original,
+              "reopen must use the original request and work identity",
+            );
+            return work.prepare(plan, guard);
+          },
+          async run(id, guard) {
+            assert.equal(id, original.id);
+            const { batch, existing } = JSON.parse(original.request.prompt);
+            const artifact = batch[0].artifactId,
+              citation = existing[0].sources[0].artifactId;
+            assert.notEqual(citation, artifact);
+            assert.equal(original.artifacts.length, 2);
+            const dispatch = () => {
+              guard();
+              sink.push(id);
+            };
+            for (const decision of ["execute", "read", artifact]) {
+              refuse = decision;
+              assert.throws(dispatch, { code: "denied" });
+            }
+            refuse = citation;
+            for (let round = 0; round < 2; round++) {
+              checked = new Set();
+              dispatch();
+              assert.deepEqual(checked, new Set(["execute", "read", artifact]));
+            }
+            checked = refuse = undefined;
+            return { status: "planned", result: null };
+          },
+        };
+      },
+    },
+  }));
+  try {
+    await f.service.enable({ from: "future" });
+    await f.append("First chapter with a saved citation");
+    assert.equal((await f.service.pump()).kind, "published");
+    probe = true;
+    await f.append("New batch and prior chapter");
+    await assert.rejects(f.service.pump(), /business plan is durable/);
+    await f.reopen();
+    assert.deepEqual(sink, []);
+    assert.equal((await f.service.pump()).kind, "blocked");
+    assert.deepEqual(sink, [original.id, original.id]);
+    assert.equal(
+      f.f.requests.length,
+      1,
+      "only the first real work calls the local provider",
+    );
+  } finally {
     await f.close();
   }
 });

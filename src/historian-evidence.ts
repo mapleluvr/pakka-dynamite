@@ -13,6 +13,18 @@ import type {
 import { HistoryError } from "./history-contracts.ts";
 import { digest, object, text, integer } from "./history-tree.ts";
 
+export type HistorianEvidenceTarget =
+  | (HistoryEvidence & { readonly kind: "artifact" })
+  | {
+      readonly kind: "archive-entry";
+      readonly entryId: string;
+      readonly contentVersion: string;
+    };
+
+// The optional suffix binds an old role/index slot to its concrete native archive identity.
+const originalSlot =
+  /^@original:(target|context):([0-9]{1,3})(?::([1-9][0-9]{0,15}):([a-f0-9]{64}))?$/u;
+
 /** Evidence identities survive producer shutdown. Current source permission is checked on every access. */
 export function historianEvidence(options: {
   runtime: Runtime;
@@ -21,8 +33,31 @@ export function historianEvidence(options: {
   store: RuntimeRecords;
   prefix: string;
   check(id: string): () => void;
+  checkTarget(id: string, target: HistorianEvidenceTarget): void;
+  uniform: boolean;
 }) {
   const { runtime, source, strategyId, store, prefix, check } = options;
+  const checkArtifact = (id: string, ref: HistoryEvidence) => {
+    check(id)();
+    options.checkTarget(id, { ...ref, kind: "artifact" });
+  };
+  const checkEvidence = (id: string, ref: HistoryEvidence) => {
+    checkArtifact(id, ref);
+    if (ref.locator?.startsWith("@original:")) {
+      const slot = originalSlot.exec(ref.locator);
+      if (!slot || (!slot[3] && !options.uniform))
+        throw new HistoryError(
+          "denied",
+          "Resolve this original slot from its fixed parent under the current evidence policy",
+        );
+      if (slot[3])
+        options.checkTarget(id, {
+          kind: "archive-entry",
+          entryId: slot[3],
+          contentVersion: slot[4],
+        });
+    }
+  };
   const reference = async (
     ref: HistoryEvidence,
     id: string,
@@ -53,7 +88,7 @@ export function historianEvidence(options: {
   };
   const record = async (id: string, ref: HistoryEvidence) =>
     runtime
-      .artifactHistory(source, strategyId, check(id))
+      .artifactHistory(source, strategyId, () => checkArtifact(id, ref))
       .read(await reference(ref, id));
   const read = async (id: string, ref: HistoryEvidence): Promise<JsonValue> => {
     let value = await record(id, ref);
@@ -86,7 +121,7 @@ export function historianEvidence(options: {
           );
       }
     }
-    check(id)();
+    checkArtifact(id, ref);
     return value;
   };
   const slots = (value: unknown) => {
@@ -129,9 +164,7 @@ export function historianEvidence(options: {
     offset: number,
     limit: number,
   ): Promise<HistorySourceContent> => {
-    const original = ref.locator?.match(
-        /^@original:(target|context):([0-9]{1,3})$/u,
-      ),
+    const original = ref.locator?.match(originalSlot),
       navigation = ref.locator?.match(/^@sources:([0-9]{1,3})$/u);
     const originalSlots = slots(await record(id, ref));
     if (original) {
@@ -139,11 +172,24 @@ export function historianEvidence(options: {
         (item) =>
           item.role === original[1] && item.index === Number(original[2]),
       );
-      if (!slot)
+      if (
+        !slot ||
+        (original[3] !== undefined &&
+          (original[3] !== slot.entryId || original[4] !== slot.contentVersion))
+      )
         throw new HistoryError(
           "unavailable",
           "Original entry reference unavailable",
         );
+      const checkOriginal = () => {
+        checkArtifact(id, ref);
+        options.checkTarget(id, {
+          kind: "archive-entry",
+          entryId: slot.entryId,
+          contentVersion: slot.contentVersion,
+        });
+      };
+      checkOriginal();
       try {
         const result = await runtime.readHistoricalEntry(
           source,
@@ -153,9 +199,9 @@ export function historianEvidence(options: {
             offset,
             limit,
           },
-          check(id),
+          checkOriginal,
         );
-        check(id)();
+        checkOriginal();
         return {
           ref,
           text: result.text,
@@ -164,7 +210,7 @@ export function historianEvidence(options: {
           sources: [],
         };
       } catch (error) {
-        check(id)();
+        checkOriginal();
         throw new HistoryError(
           "unavailable",
           "Exact original content version unavailable: " + String(error),
@@ -182,7 +228,16 @@ export function historianEvidence(options: {
       .map((slot) => ({
         artifactId: ref.artifactId,
         version: ref.version,
-        locator: "@original:" + slot.role + ":" + slot.index,
+        locator:
+          "@original:" +
+          slot.role +
+          ":" +
+          slot.index +
+          (!options.uniform &&
+          /^[1-9][0-9]{0,15}$/u.test(slot.entryId) &&
+          /^[a-f0-9]{64}$/u.test(slot.contentVersion)
+            ? ":" + slot.entryId + ":" + slot.contentVersion
+            : ""),
       }));
     if (start + 31 < originalSlots.length)
       sources.push({
@@ -204,6 +259,8 @@ export function historianEvidence(options: {
     };
   };
   return {
+    checkArtifact,
+    checkEvidence,
     reference,
     read,
     page,

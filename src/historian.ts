@@ -10,7 +10,10 @@ import type {
   RuntimeRecordsCommit,
 } from "@pakka/agent";
 import { decodeArtifacts } from "./artifacts.ts";
-import { historianEvidence } from "./historian-evidence.ts";
+import {
+  historianEvidence,
+  type HistorianEvidenceTarget,
+} from "./historian-evidence.ts";
 import { createHistoryBookService, parseHistoryEdit } from "./history-book.ts";
 import type {
   HistoryAction,
@@ -46,6 +49,10 @@ export interface HistorianOptions {
     actorId: string,
     action: HistoryAction | "manage" | "execute",
   ) => void;
+  /** Omitted: no evidence access. Explicit source-read shares this source's read grant across its fixed targets. */
+  readonly checkEvidence?:
+    | "source-read"
+    | ((actorId: string, target: HistorianEvidenceTarget) => void);
   /** Lazily open the original host-owned native Session. The bootstrap owns its final close. */
   readonly openSession: () => Promise<HistorianSession>;
   readonly modelKey: string;
@@ -179,12 +186,53 @@ function artifactRef(raw: unknown): ArtifactHistoryReference {
     ordinal: raw.ordinal,
   };
 }
+// The persisted request is also the source of truth on reopen. host.artifacts
+// additionally includes citation-only identities for candidate validation.
+function requestMaterials(host: HistoricalPlan): HistoryEvidence[] {
+  if (bytes(host) > 96 * 1024 || host.artifacts.length > 64)
+    throw new HistoryError(
+      "unavailable",
+      "Invalid fixed Historian request budget",
+    );
+  let prompt: unknown;
+  try {
+    prompt = JSON.parse(host.request.prompt);
+  } catch {
+    throw new HistoryError("unavailable", "Invalid fixed Historian request");
+  }
+  object(prompt);
+  if (
+    !Array.isArray(prompt.batch) ||
+    prompt.batch.length < 1 ||
+    prompt.batch.length > 16
+  )
+    throw new HistoryError("unavailable", "Fixed Historian batch unavailable");
+  const references = new Set(host.artifacts.map(digest));
+  return prompt.batch.map((item: unknown) => {
+    object(item);
+    object(item.record);
+    const ref = artifactRef(item.ref),
+      id = digest(ref);
+    if (
+      !references.has(id) ||
+      item.artifactId !== id ||
+      digest(item.record) !== ref.digest
+    )
+      throw new HistoryError(
+        "unavailable",
+        "Fixed Historian material identity mismatch",
+      );
+    return { artifactId: id, version: ref.version };
+  });
+}
+
 /** One lifecycle controller per source Book and live writer. No native Session is opened by construction. */
 export function createHistorian(raw: HistorianOptions): Historian {
   const runtime = raw.runtime,
     source = detached(raw.source),
     actor = { id: raw.actor.id, check: raw.actor.check },
     authorize = raw.check,
+    targetPolicy = raw.checkEvidence,
     openSession = raw.openSession;
   const {
     namespace,
@@ -210,6 +258,9 @@ export function createHistorian(raw: HistorianOptions): Historian {
     batchSize > 16 ||
     maxInputBytes > 96 * 1024 ||
     typeof authorize !== "function" ||
+    (targetPolicy !== undefined &&
+      targetPolicy !== "source-read" &&
+      typeof targetPolicy !== "function") ||
     typeof openSession !== "function" ||
     typeof actor.check !== "function"
   )
@@ -263,6 +314,27 @@ export function createHistorian(raw: HistorianOptions): Historian {
     store,
     prefix,
     check: (id) => check("read", id),
+    uniform: targetPolicy === "source-read",
+    checkTarget(id, target) {
+      if (targetPolicy === "source-read") return;
+      if (!targetPolicy)
+        throw new HistoryError(
+          "denied",
+          "Historian evidence authority required",
+        );
+      try {
+        const decision: unknown = targetPolicy(id, Object.freeze(target));
+        if (decision !== undefined) {
+          void Promise.resolve(decision).catch(() => {});
+          throw new Error("Expected a synchronous evidence check");
+        }
+      } catch {
+        throw new HistoryError(
+          "denied",
+          "Historian evidence authority refused",
+        );
+      }
+    },
   });
   const evidenceRef = (ref: HistoryEvidence, id = actor.id) =>
     evidence.reference(ref, id);
@@ -270,7 +342,7 @@ export function createHistorian(raw: HistorianOptions): Historian {
     records: store,
     source: bookSource,
     check: (id, action) => check(action, id)(),
-    checkEvidence: (id) => check("read", id)(),
+    checkEvidence: evidence.checkEvidence,
     validateEvidence: evidence.validate,
     evidenceKeys: evidence.keys,
     readEvidencePage: evidence.page,
@@ -352,7 +424,9 @@ export function createHistorian(raw: HistorianOptions): Historian {
       data.host.request.systemPrompt !== HISTORIAN_INSTRUCTIONS ||
       digest(data.host.request.outputTool) !== digest(HISTORY_OUTPUT) ||
       !Array.isArray(data.host.artifacts) ||
-      !Array.isArray(data.existing)
+      data.host.artifacts.length > 64 ||
+      !Array.isArray(data.existing) ||
+      data.existing.length > 16
     )
       throw new HistoryError("unavailable", "Historian plan identity mismatch");
     integer(data.host.maxCalls, 1);
@@ -425,7 +499,13 @@ export function createHistorian(raw: HistorianOptions): Historian {
       consumed = new Set<string>();
     let inputBytes = 0;
     for (const item of page.items) {
+      const artifact = {
+        artifactId: digest(item.ref),
+        version: item.ref.version,
+      };
+      evidence.checkArtifact(actor.id, artifact);
       const record = await feed.read(item.ref);
+      evidence.checkArtifact(actor.id, artifact);
       if (
         !record ||
         typeof record !== "object" ||
@@ -473,7 +553,7 @@ export function createHistorian(raw: HistorianOptions): Historian {
         );
       inputBytes += size;
       batch.push({
-        artifactId: digest(item.ref),
+        artifactId: artifact.artifactId,
         ref: item.ref,
         record: record as JsonObject,
       });
@@ -668,21 +748,31 @@ export function createHistorian(raw: HistorianOptions): Historian {
     }
     const work = await works();
     guard();
-    await work.prepare(plan.host, guard);
-    const validator = (call: { arguments: JsonObject }) => {
-      try {
-        historianCandidate(
-          call.arguments,
-          plan!,
-          plan!.host.artifacts,
-          plan!.existing,
-        );
-        return undefined;
-      } catch (error) {
-        return String(error);
-      }
-    };
-    const result = await work.run(plan.id, guard, validator, signal);
+    let result = await work.prepare(plan.host, guard);
+    if (result.status === "planned") {
+      const materials = requestMaterials(plan.host);
+      const requestGuard = () => {
+        guard();
+        client.checkEvidence(materials);
+      };
+      const validator = (call: { arguments: JsonObject }) => {
+        try {
+          historianCandidate(
+            call.arguments,
+            plan!,
+            plan!.host.artifacts,
+            plan!.existing,
+          );
+          return undefined;
+        } catch (error) {
+          return String(error);
+        }
+      };
+      result = await work.run(plan.id, requestGuard, validator, signal);
+    } else if (result.status === "running" || result.status === "unknown") {
+      // Reconcile the original child; this path cannot dispatch a model request.
+      result = await work.recover(plan.id, guard);
+    }
     guard();
     if (result.status !== "completed" || !result.result?.toolCall)
       return {

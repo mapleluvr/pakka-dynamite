@@ -18,6 +18,10 @@ state 明确正文、图与已保存引用按对象自身授权，实际回源�
 
 `pairing.json` 与 npm 锁文件共同固定 `Pakka 7a32904` 的 Agent 归档（Durable `1.4.0-pakka.4`）。先前使用 Durable `1.4.0-pakka.3` 的开发配对原样保存在 `integrations/pakka/0.5.0-history-trial-pairing.json`。两代归档沿用包版本；复现时使用提交及归档摘要区分。`strategy.runtimeSourceCommit` 标识 Book 运行代码的来源，最终打包提交和产物摘要随各自验证结果单列。
 
+## 2026-11-26：集成复审后的材料授权
+
+`createHistorian` 将绑定来源的目标授权接到现有 Book 检查和宿主请求 guard。显式同权仍可使用旧位置格式；分权在回源时核对固定产物与实际 archive entry/version，发送前从原提示识别实际材料，不要求读取仅作为引文的正文。旧计划无需改字段、身份或预算。安装组合与旧短位置的迁移见[使用指南](../HISTORY-BOOK.md)；旧配对证据不代表修订后归档已通过交付复核。
+
 ## 原设计与审查形成
 
 2026-11-10 用户批准 Historian/History Book opt-in 方案。用户明确 History Book 属于 Dynamite，普通 Agent 可直接查询、使用和编辑；Memo 的 Patchouli 研究产物并形成图书馆知识。每 Book 串行、每批独立原生 Conversation 与双域原结果核对承接现有 Compresser 机制；新的持久读取避免整体 journal/frame 物化。
