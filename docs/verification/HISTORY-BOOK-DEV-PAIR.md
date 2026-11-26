@@ -1,5 +1,7 @@
 # History Book：Pakka `dev` 安装配对（2026-11-26）
 
+本记录保留首次集成候选。包含目标授权与 Memo 标题修正的组合见[后续配对](HISTORY-BOOK-AUTHORIZATION-PAIR.md)。
+
 验证对象：Dynamite `aa6468589fe3f10b286e2d2022df15bf705a2a2d` × Pakka `7a329040efc3fc49bb11ad6e7280e28338765924`。环境为 Windows x64、Node 24.15.0、npm 11.12.1。两仓分别从固定提交建立干净的 `core.autocrlf=false` 工作树，通过各自锁文件安装。
 
 ## 复现与安装身份
