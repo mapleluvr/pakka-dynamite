@@ -1,21 +1,17 @@
 {
   "schema": "pakka-dynamite.pairing.v1",
-  "status": "development-history-book",
+  "status": "integration-history-book",
   "host": {
     "package": "@pakka/agent",
     "version": "0.7.0",
-    "sourceBaseline": "cc1cdd8aead42cd0afe018c75973f09fd369184d",
-    "sourceChange": "add-history-book",
-    "workingTree": true,
-    "tarballSha256": "ce2c97aee1e42e59ee519059477486878eee131773ba26a150a052003e17af0d",
-    "durableVersion": "1.4.0-pakka.3"
+    "sourceCommit": "7a329040efc3fc49bb11ad6e7280e28338765924",
+    "tarballSha256": "8eadbb8c25a65faab3e217b665cbead6fcd2d9ef5f3321f8b59597799d6832e3",
+    "durableVersion": "1.4.0-pakka.4"
   },
   "strategy": {
     "package": "@pakka/dynamite",
     "version": "0.5.0",
-    "baselineCommit": "e074c14c15b423f4b094d11c1e94a297fa99c116",
-    "sourceChange": "add-history-book",
-    "workingTree": true
+    "runtimeSourceCommit": "445f7063dd6585b692c9f3877a58618a6117bbc8"
   },
   "installedTests": 73,
   "requiredSuites": [
