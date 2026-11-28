@@ -22,6 +22,10 @@ state 明确正文、图与已保存引用按对象自身授权，实际回源�
 
 `createHistorian` 将绑定来源的目标授权接到现有 Book 检查和宿主请求 guard。显式同权仍可使用旧位置格式；分权在回源时核对固定产物与实际 archive entry/version，发送前从原提示识别实际材料，不要求读取仅作为引文的正文。旧计划无需改字段、身份或预算。安装组合与旧短位置的迁移见[使用指南](../HISTORY-BOOK.md)；旧配对证据不代表修订后归档已通过交付复核。
 
+## 2026-11-28：dev 集成配对
+
+[PR #1](https://github.com/mapleluvr/pakka-dynamite/pull/1) 的独立复审核对了 Book 回源及原生首次、修正请求的材料授权。开发锁仍固定 `7a32904` 的 Agent；[Pakka #19](https://github.com/mapleluvr/pakka/pull/19) 合入当前宿主时另从含 #21 的 `dev` 构建 Agent。两项安装验证按实际归档区分，见仓库内 `docs/verification/HISTORY-BOOK-DEV-INTEGRATION.md`；不更换开发锁或重新归属旧验证结果。
+
 ## 原设计与审查形成
 
 2026-11-10 用户批准 Historian/History Book opt-in 方案。用户明确 History Book 属于 Dynamite，普通 Agent 可直接查询、使用和编辑；Memo 的 Patchouli 研究产物并形成图书馆知识。每 Book 串行、每批独立原生 Conversation 与双域原结果核对承接现有 Compresser 机制；新的持久读取避免整体 journal/frame 物化。
