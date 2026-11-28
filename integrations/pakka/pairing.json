@@ -1,35 +1,31 @@
 {
-	"schema": "pakka-dynamite.pairing.v1",
-	"status": "development-sqlite-persistence",
-	"host": {
-		"package": "@pakka/agent",
-		"version": "0.7.0",
-		"sourceBaseline": "ec173fd0deae487ae7664a1575c1f76de27e0913",
-		"sourceChange": "adopt-dynamite-sqlite-persistence",
-		"workingTree": true,
-		"tarballSha256": "3cd81e13ed3dc173e4108a472a5ce5c45c0e90ca7c7520cd6afd04c60b770c82",
-		"durableVersion": "1.4.0-pakka.1"
-	},
-	"strategy": {
-		"package": "@pakka/dynamite",
-		"version": "0.5.0",
-		"baselineCommit": "5ec402f3d84a539163ca932b5f98bcd0253de7f8",
-		"sourceChange": "adopt-dynamite-sqlite-persistence",
-		"workingTree": true
-	},
-	"installedTests": 73,
-	"requiredSuites": [
-		"durable.test.mjs",
-		"durable-artifacts.test.mjs",
-		"durable-managed.test.mjs",
-		"durable-inference-boundary.test.mjs",
-		"durable-compresser-session.test.mjs",
-		"durable-persistence.test.mjs",
-		"durable-work.test.mjs",
-		"durable-retry.test.mjs",
-		"durable-native-recovery.test.mjs",
-		"pakka.test.mjs",
-		"pakka-boundaries.test.mjs",
-		"pakka-review.test.mjs"
-	]
+  "schema": "pakka-dynamite.pairing.v1",
+  "status": "integration-history-book",
+  "host": {
+    "package": "@pakka/agent",
+    "version": "0.7.0",
+    "sourceCommit": "7a329040efc3fc49bb11ad6e7280e28338765924",
+    "tarballSha256": "8eadbb8c25a65faab3e217b665cbead6fcd2d9ef5f3321f8b59597799d6832e3",
+    "durableVersion": "1.4.0-pakka.4"
+  },
+  "strategy": {
+    "package": "@pakka/dynamite",
+    "version": "0.5.0",
+    "runtimeSourceCommit": "a8ed9b39f001aa8bafd235ab1efbaa3dc43b3bfc"
+  },
+  "installedTests": 73,
+  "requiredSuites": [
+    "durable.test.mjs",
+    "durable-artifacts.test.mjs",
+    "durable-managed.test.mjs",
+    "durable-inference-boundary.test.mjs",
+    "durable-compresser-session.test.mjs",
+    "durable-persistence.test.mjs",
+    "durable-work.test.mjs",
+    "durable-retry.test.mjs",
+    "durable-native-recovery.test.mjs",
+    "pakka.test.mjs",
+    "pakka-boundaries.test.mjs",
+    "pakka-review.test.mjs"
+  ]
 }
