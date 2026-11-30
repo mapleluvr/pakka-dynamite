@@ -7,6 +7,6 @@
     "rootDir": ".",
     "rewriteRelativeImportExtensions": true
   },
-  "include": ["index.ts"],
+  "include": ["index.ts", "webui.ts"],
   "exclude": ["tests", "dist"]
 }

@@ -4,6 +4,8 @@ Pakka Dynamite 是由宿主授权的上下文策略，负责编号、reduce、co
 
 ## 当前工作入口
 
+[WebUI 配置插件](state/webui.md)提供按 Conversation 的策略、模型、History Book 与工作状态；版本化保存及原请求核对由本仓服务处理。[形成记录](changes/webui.md)说明独立 package 和宿主通用能力边界。
+
 当前前沿是 [History Book 与 opt-in Historian](state/history-book.md)：独立 Agent 查询和编辑、版本化史料、异步合并、原结果恢复及 Memo 上层复用。形成与执行见 [History Book 记录](changes/history-book.md)。已有 SQLite 固定工作、原子采纳、封存恢复与预算契约继续适用。
 
 - 预期声明：[持久化](state/persistence.md)、[产物与 Compresser](state/artifacts.md)。
