@@ -26,6 +26,10 @@ state 明确正文、图与已保存引用按对象自身授权，实际回源�
 
 [PR #1](https://github.com/mapleluvr/pakka-dynamite/pull/1) 的独立复审核对了 Book 回源及原生首次、修正请求的材料授权。开发锁仍固定 `7a32904` 的 Agent；[Pakka #19](https://github.com/mapleluvr/pakka/pull/19) 合入当前宿主时另从含 #21 的 `dev` 构建 Agent。两项安装验证按实际归档区分，见仓库内 `docs/verification/HISTORY-BOOK-DEV-INTEGRATION.md`；不更换开发锁或重新归属旧验证结果。
 
+## 2026-12-01：独立安装检查回归领域仓库
+
+配合 Pakka PR #27 退出旧 integrations 工程目录，将独立 Book fixture 与 standalone 检查从固定 Pakka `7f4bd2e` 迁至 `tests/installed`，新增本仓 `smoke:history` 入口。Memo 专属来源与图书馆断言留在 Memo consumer。产品源码、默认插件归档和原开发配对不变；本次独立安装及 73 项集成回归结果见 [验证摘要](../verification/INSTALLED-HISTORY.md)。
+
 ## 原设计与审查形成
 
 2026-11-10 用户批准 Historian/History Book opt-in 方案。用户明确 History Book 属于 Dynamite，普通 Agent 可直接查询、使用和编辑；Memo 的 Patchouli 研究产物并形成图书馆知识。每 Book 串行、每批独立原生 Conversation 与双域原结果核对承接现有 Compresser 机制；新的持久读取避免整体 journal/frame 物化。

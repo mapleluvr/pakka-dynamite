@@ -36,6 +36,10 @@ Historian 装配的 Book 与独立 Book 同样分开检查 Book 与实际目标�
 
 业务版本、消费 checkpoint、精确结果采纳回执、已消费 bundle 指纹和工作完成事实原子发表。重复出现的完整相同 bundle 推进输入位置而不再请求模型；来源与正文不同的产物仍是独立输入。P1-only 产物记录输入区间但不调用记史模型。两个存储域按原工作/请求/结果身份核对：已有封存结果仅做本地补记；接纳或结果未知时隔离原工作与预算，等待核对。管理者明确跳过时保存缺口，保留原执行结果与已消耗额度，先提交业务处置，再按原身份退出原生活跃索引；丢响应后可继续这一核对。未知执行不允许换新工作重发；只有已知完成/失败的候选可由管理者显式 rebase 到新的 Book 版本。退休与发表是持久终态，迟到恢复写回保留当前终态；退休工作只能继续核对目录退出，不能再次发表。每次执行在第一个异步读取前建立执行 epoch 与取消信号；停止先撤销该执行，再结算或隔离已发工作，最后关闭 writer。原生 Historian 的请求级 provider 与 extension 在初始化失败和执行完成后均释放，共享服务 Session 的持久记录继续保留。
 
+## 安装消费验证
+
+独立 Book 安装检查由本仓 `tests/installed` 和 `scripts/history-smoke.mjs` 维护，显式传入 Agent 与 Dynamite 归档，在仓外安装、生产、读取、编辑、补注与重开，确认无需 Memo。Memo 组合流程和来源适配断言由下游维护，双方不复制对方的业务断言。
+
 ## Memo 复用
 
 Memo 通过 Patchouli 研究 Dynamite 产物，将形成的知识保存到独立 Memo DB（图书馆），保留固定史料引用及书库权限。来源 provider 位于 `@pakka/memo/dynamite`，消费 Dynamite 公开 Book 服务；图书馆身份、share 策略、格式转换和来源导航归 Memo 管理，Dynamite 不反向提供 Memo 专属入口。登记来源不授予读权。Patchouli 对 Book 的编辑调用 Dynamite 服务，对图书馆的发表调用 Memo 服务，两者分别确认。

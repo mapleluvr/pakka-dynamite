@@ -4,6 +4,8 @@ History Book 属于 Dynamite。普通 Agent 可以直接检索、读取、展开
 
 ## 独立 Book
 
+安装回归从本仓运行 `npm run smoke:history -- <agent.tgz> <dynamite.tgz>`；它在仓外只安装这两个公开包，验证生产、读取、编辑、补注与原 Session 重开，断言未安装 Memo。组合适配由 Memo 自身的 consumer/history 维护。
+
 安装固定配对的 `@pakka/agent` 和 `@pakka/dynamite` 后运行 `node node_modules/@pakka/dynamite/examples/history-book.mjs`。示例使用一次性目录，只验证编辑、补注、旧版本和原 Session 重开，不提交模型输入。
 
 宿主在原业务 Runtime 上装配服务：
@@ -125,7 +127,7 @@ Dynamite 原样提供 Book、固定版本、来源引用与获准回源能力，
 
 `client.checkEvidence(resolvedRefs)` 供已经解析的有界路径单独复查当前读权，每次至多 64 个引用；它不替代原 Book 结果的操作授权与读集校验。原生工具在 dispatch 和 Promise.race 之后，同时检查当前 invocation 和原结果，随后同步序列化。
 
-Patchouli 要改 Book 时调用 Dynamite 工具，要发表研究知识时调用 Memo 工具；两次操作分别检查授权并分别保存回执。宿主仓库的 `integrations/dynamite/history-library.mjs` 使用真实 Compresser/Historian/MAS/工具协议演示这条链，确定性本地模型仅用于验证机械消费，不代表自由语义质量评估。
+Patchouli 要改 Book 时调用 Dynamite 工具，要发表研究知识时调用 Memo 工具；两次操作分别检查授权并分别保存回执。宿主仓库的 `packages/memo/consumer/history/history-library.mjs` 使用真实 Compresser/Historian/MAS/工具协议演示这条链，确定性本地模型仅用于验证机械消费，不代表自由语义质量评估。
 
 ## 资源边界
 
