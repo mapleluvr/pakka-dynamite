@@ -1,4 +1,6 @@
 import {
+	createDynamiteSettings,
+	type DynamiteSettingsRequest,
 	createDynamite,
 	createDynamiteTool,
 	DynamiteRuntime,
@@ -28,6 +30,17 @@ import {
 	type HostOptions,
 	type StrategyBinding,
 } from "@pakka/agent";
+
+export async function saveSettings(
+  store: ReturnType<typeof createDynamiteSettings>,
+  target: {sessionId: string; conversationId: string},
+  input: DynamiteSettingsRequest,
+  check: () => void,
+) {
+  const client = store.bind(target, "owner", check);
+  const saved = await client.save(input);
+  return {saved, original: await client.receipt(input.requestId), current: await client.read()};
+}
 
 export function install(binding: StrategyBinding, options: DynamiteOptions): DynamiteService {
 	const service = createDynamite(binding, options);

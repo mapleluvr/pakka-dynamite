@@ -1,4 +1,6 @@
 /** Governed default Pakka service and host-neutral async engine exports. */
+export { createDynamiteSettings, validateDynamiteConfig, DynamiteSettingsError } from "./src/settings.ts";
+export type { DynamiteSettingsSnapshot, DynamiteSettingsRequest, DynamiteSettingsReceipt } from "./src/settings.ts";
 export type { HistorianEvidenceTarget } from "./src/historian-evidence.ts";
 export { createHistorian } from "./src/historian.ts";
 export type {

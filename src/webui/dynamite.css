@@ -1,0 +1,311 @@
+.dynamite-page {
+  --dyn-bg: var(--color-background-body);
+  container-type: inline-size;
+  color: var(--app-text);
+  background: var(--dyn-bg);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: calc(100dvh - 80px);
+  width: 100%;
+  font-family: inherit;
+}
+.dynamite-heading {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  border-bottom: 1px solid var(--app-line);
+  padding: 20px 24px;
+}
+.dynamite-heading > div {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dynamite-heading > button,
+.dynamite-heading > svg {
+  flex-shrink: 0;
+}
+.dynamite-heading h1 {
+  font-size: 24px;
+  margin: 0;
+}
+.dynamite-page p {
+  font-size: 12px;
+  color: var(--app-muted);
+  line-height: 1.8;
+  margin: 6px 0;
+}
+.dynamite-page button,
+.dynamite-page input,
+.dynamite-page select,
+.dynamite-page textarea {
+  font: inherit;
+  color: inherit;
+  max-width: 100%;
+  min-width: 0;
+}
+.dynamite-page button {
+  min-height: 44px;
+  border: 1px solid var(--app-line);
+  border-radius: 8px;
+  background: transparent;
+  padding: 9px 14px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.dynamite-page button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.dynamite-page button:hover:not(:disabled) {
+  background: var(--color-background-muted);
+}
+.dynamite-page input,
+.dynamite-page select,
+.dynamite-page textarea {
+  border: 1px solid var(--app-line);
+  border-radius: 8px;
+  background: var(--app-surface);
+  padding: 10px 12px;
+  font-size: 13px;
+  min-height: 44px;
+}
+.dynamite-page input[type="checkbox"] {
+  accent-color: var(--app-accent);
+  width: 20px;
+  height: 20px;
+  min-height: 20px;
+  flex: none;
+}
+.dynamite-page input[type="range"] {
+  width: 100%;
+  padding: 0;
+  accent-color: var(--app-accent);
+  background: transparent;
+  border: 0;
+}
+.dynamite-page input[type="number"] {
+  width: 132px;
+}
+.dynamite-page textarea {
+  min-height: 110px;
+  resize: vertical;
+  line-height: 1.7;
+  width: 100%;
+}
+.dynamite-layout {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr);
+  gap: 32px;
+  overflow: auto;
+  min-height: 0;
+  padding: 24px 28px 36px;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+.dynamite-layout nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-self: start;
+  position: sticky;
+  top: 0;
+}
+.dynamite-layout nav button {
+  border: 0;
+  text-align: left;
+}
+.dynamite-layout nav button[aria-current="page"] {
+  background: var(--color-background-muted);
+  color: var(--app-accent);
+}
+.dynamite-content {
+  min-width: 0;
+  max-width: 800px;
+  width: 100%;
+}
+.dynamite-page h2 {
+  font-size: 20px;
+  font-weight: 550;
+  margin: 0 0 8px;
+}
+.dynamite-page h3 {
+  font-size: 14px;
+  font-weight: 550;
+  margin: 0 0 6px;
+}
+.dynamite-field {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 21px 0;
+  border-bottom: 1px solid var(--app-line);
+}
+.dynamite-field > div {
+  flex: 1;
+  min-width: 0;
+}
+.dynamite-field > select {
+  max-width: 60%;
+}
+.dynamite-field > textarea {
+  width: 55%;
+}
+.dynamite-setting {
+  display: block;
+  margin: 24px 0;
+  font-size: 14px;
+}
+.dynamite-inline {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.dynamite-inline label {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+}
+.dynamite-setting textarea {
+  margin-top: 12px;
+}
+.dynamite-page details {
+  border-top: 1px solid var(--app-line);
+  padding: 14px 0;
+  margin-top: 20px;
+}
+.dynamite-page summary {
+  font-size: 13px;
+  cursor: pointer;
+  min-height: 35px;
+  padding: 8px 0;
+}
+.dynamite-callout {
+  padding: 16px 18px;
+  margin: 20px 0;
+  background: var(--color-background-muted);
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.8;
+}
+.dynamite-search {
+  display: grid;
+  gap: 8px;
+  margin: 24px 0;
+  font-size: 12px;
+  color: var(--app-muted);
+}
+.dynamite-status {
+  font-size: 13px;
+  margin: 22px 0;
+}
+.dynamite-status > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 18px 0;
+  border-bottom: 1px solid var(--app-line);
+}
+.dynamite-status dt {
+  color: var(--app-muted);
+}
+.dynamite-status dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.dynamite-savebar {
+  border-top: 1px solid var(--app-line);
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 28px;
+  background: var(--dyn-bg);
+}
+.dynamite-savebar > div {
+  display: flex;
+  gap: 8px;
+  flex: none;
+}
+.dynamite-page .dynamite-primary {
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  border-color: var(--color-accent);
+}
+.dynamite-page .dynamite-error {
+  color: var(--color-danger, var(--app-text));
+}
+.dynamite-diff {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+.dynamite-diff pre {
+  overflow: auto;
+  font-size: 11px;
+  max-height: 220px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@container (max-width:720px) {
+  .dynamite-heading {
+    padding: 14px;
+    gap: 10px;
+  }
+  .dynamite-heading h1 {
+    font-size: 21px;
+  }
+  .dynamite-heading p {
+    font-size: 11px;
+  }
+  .dynamite-layout {
+    display: block;
+    padding: 14px 16px 28px;
+  }
+  .dynamite-layout nav {
+    position: static;
+    flex-direction: row;
+    overflow: auto;
+    white-space: nowrap;
+    margin-bottom: 24px;
+    gap: 2px;
+  }
+  .dynamite-layout nav button {
+    padding: 8px 12px;
+    flex: none;
+  }
+  .dynamite-field {
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+  .dynamite-field > select,
+  .dynamite-field > textarea {
+    max-width: 100%;
+    width: 100%;
+  }
+  .dynamite-page h2 {
+    font-size: 18px;
+  }
+  .dynamite-field p {
+    font-size: 11px;
+  }
+  .dynamite-savebar {
+    padding: 12px 14px;
+    flex-wrap: wrap;
+  }
+  .dynamite-savebar > div {
+    margin-left: auto;
+  }
+  .dynamite-diff {
+    grid-template-columns: 1fr;
+  }
+  .dynamite-inline {
+    gap: 10px;
+  }
+  .dynamite-inline input[type="number"] {
+    width: 110px;
+  }
+}

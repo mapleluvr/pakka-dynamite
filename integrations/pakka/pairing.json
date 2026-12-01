@@ -1,19 +1,21 @@
 {
   "schema": "pakka-dynamite.pairing.v1",
-  "status": "integration-history-book",
+  "status": "development-webui-plugin",
   "host": {
     "package": "@pakka/agent",
     "version": "0.7.0",
-    "sourceCommit": "7a329040efc3fc49bb11ad6e7280e28338765924",
-    "tarballSha256": "8eadbb8c25a65faab3e217b665cbead6fcd2d9ef5f3321f8b59597799d6832e3",
-    "durableVersion": "1.4.0-pakka.4"
+    "sourceBase": "88f12e10ffa3589a086c7471c84e866776c79ce5",
+    "sourceRecord": "docs/verification/WEBUI.md",
+    "tarballSha256": "8c11a2f0846094f5f16f5baf840bae48ea663f02417bf0471224e8670957a79f",
+    "durableVersion": "1.7.0-pakka.1"
   },
   "strategy": {
     "package": "@pakka/dynamite",
     "version": "0.5.0",
-    "runtimeSourceCommit": "a8ed9b39f001aa8bafd235ab1efbaa3dc43b3bfc"
+    "sourceBase": "1d4d27c37fee3f11b9451368ef4fd2a1ff86f913",
+    "sourceRecord": "docs/verification/WEBUI.md"
   },
-  "installedTests": 73,
+  "installedTests": 0,
   "requiredSuites": [
     "durable.test.mjs",
     "durable-artifacts.test.mjs",

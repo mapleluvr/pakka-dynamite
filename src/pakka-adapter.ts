@@ -160,7 +160,7 @@ function renderPatches(result: Awaited<ReturnType<DynamiteRuntime["projection"]>
 			if (message.role !== before.role) throw new Error("Engine changed message role");
 			if (message.role === "bashExecution") {
 				const mutable = ["command", "output", "cancelled", "truncated", "exitCode", "fullOutputPath"];
-				const rest = (value: object) =>
+				const rest = (value: MessageLike | JsonObject) =>
 					JSON.stringify(Object.fromEntries(Object.entries(value).filter(([key]) => !mutable.includes(key))));
 				if (rest(before) !== rest(message)) throw new Error("Engine changed non-render bash fields");
 				bash.push({
@@ -175,7 +175,7 @@ function renderPatches(result: Awaited<ReturnType<DynamiteRuntime["projection"]>
 					fullOutputPath: message.fullOutputPath ?? null,
 				});
 			} else {
-				const rest = (value: object) =>
+				const rest = (value: MessageLike | JsonObject) =>
 					JSON.stringify(Object.fromEntries(Object.entries(value).filter(([key]) => key !== "content")));
 				if (rest(before) !== rest(message)) throw new Error("Engine changed non-content message fields");
 				let content = message.content as string | JsonObject[];
@@ -284,6 +284,7 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 				requireArtifactReceipt: scope.models.length > 0,
 				...(scope.models.length
 					? {
+							// SAFETY: compressionWork JSON-roundtrips this bounded data; its named DTO lacks JsonObject's index signature.
 							metadata: compressionWork(scope, config, nativeCorrections) as unknown as JsonValue,
 						}
 					: {}),

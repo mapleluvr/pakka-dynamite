@@ -1,0 +1,141 @@
+import { fileURLToPath } from "node:url";
+import type {
+  BackendModule,
+  ExtensionService,
+  PocketServiceContext,
+} from "@pakka/webui/backend";
+import { decodeValue, isRecord } from "@pakka/protocol/extensions";
+import {
+  createDynamiteWorkbench,
+  type DynamiteWorkbenchClient,
+} from "./src/workbench.ts";
+import {
+  viewSchema,
+  saveSchema,
+  saveResultSchema,
+  receiptSchema,
+  nullable,
+  actionInput,
+} from "./src/webui/contract.ts";
+import {
+  DynamiteSettingsError,
+  validateDynamiteConfig,
+  validateHistorianConfiguration,
+} from "./src/settings.ts";
+export { manifest } from "./src/webui/manifest.ts";
+export { assembleProduct } from "./src/product.ts";
+export {
+  createDynamitePlugin,
+  type DynamitePluginOptions,
+} from "./src/plugin.ts";
+export { createDynamiteWorkbench } from "./src/workbench.ts";
+export type {
+  DynamiteWorkbenchOptions,
+  DynamiteBinding,
+  DynamiteWorkbenchClient,
+  DynamiteWorkbenchView,
+} from "./src/workbench.ts";
+export const dynamiteExtensionRoot = fileURLToPath(
+  new URL(".", import.meta.url),
+);
+export function dynamiteWorkbenchService(
+  options: Pick<PocketServiceContext, "people"> & {
+    readonly workbench: ReturnType<typeof createDynamiteWorkbench>;
+  },
+): ExtensionService<DynamiteWorkbenchClient> {
+  return Object.freeze({
+    permission: "read" as const,
+    bind(
+      actor: Parameters<ExtensionService["bind"]>[0],
+      target: Parameters<ExtensionService["bind"]>[1],
+      check: () => void,
+    ) {
+      if (!target) throw Error("Dynamite requires a Conversation target");
+      const person = options.people.current(actor);
+      return options.workbench.bind(target, person.id, (permission) => {
+        check();
+        options.people.check(actor, permission, options.people.resourceId(target));
+      });
+    },
+  });
+}
+const value = (schema: Parameters<typeof decodeValue>[0], raw: unknown) =>
+  decodeValue(schema, JSON.parse(JSON.stringify(raw)));
+export const actions: BackendModule["actions"] = Object.freeze({
+  view: async (context, input) =>
+    value(
+      viewSchema,
+      await context
+        .service<DynamiteWorkbenchClient>("dynamite")
+        .read(
+          isRecord(input) && typeof input.modelQuery === "string"
+            ? input.modelQuery
+            : "",
+        ),
+    ),
+  save: async (context, raw) => {
+    const input = decodeValue(saveSchema, raw);
+    if (!isRecord(input) || typeof input.expectedVersion !== "number")
+      throw Error("Invalid save input");
+    try {
+      return value(saveResultSchema, {
+        kind: "saved",
+        receipt: await context
+          .service<DynamiteWorkbenchClient>("dynamite")
+          .save({
+            requestId: context.requestId,
+            expectedVersion: input.expectedVersion,
+            config: validateDynamiteConfig(input.config),
+            history: validateHistorianConfiguration(input.history),
+          }),
+      });
+    } catch (error) {
+      if (error instanceof DynamiteSettingsError && error.code !== "unknown")
+        return value(saveResultSchema, {
+          kind: "rejected",
+          code: error.code,
+          message: error.message,
+        });
+      throw error;
+    }
+  },
+  receipt: async (context, input) => {
+    if (!isRecord(input) || typeof input.requestId !== "string")
+      throw Error("Invalid original request");
+    return value(
+      nullable(receiptSchema),
+      await context
+        .service<DynamiteWorkbenchClient>("dynamite")
+        .receipt(input.requestId),
+    );
+  },
+  reconcile: async (context, input) => {
+    if (!isRecord(input) || typeof input.requestId !== "string")
+      throw Error("Invalid original request");
+    return value(
+      nullable(receiptSchema),
+      await context
+        .service<DynamiteWorkbenchClient>("dynamite")
+        .reconcile(input.requestId),
+    );
+  },
+  run: async (context, raw) => {
+    const input = decodeValue(actionInput, raw);
+    if (!isRecord(input)) throw Error("Invalid action input");
+    const kind = input.kind;
+    if (
+      kind !== "compress" &&
+      kind !== "flush" &&
+      kind !== "cancel" &&
+      kind !== "recover" &&
+      kind !== "history-enable" &&
+      kind !== "history-pause" &&
+      kind !== "history-disable"
+    )
+      throw Error("Invalid Dynamite action");
+    return value(
+      viewSchema,
+      await context.service<DynamiteWorkbenchClient>("dynamite").action(kind),
+    );
+  },
+});
