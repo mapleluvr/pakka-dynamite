@@ -33,6 +33,8 @@ export interface DynamitePluginOptions {
 /** Trusted assembly of the domain service; no native model registry or credentials enter this plugin. */
 export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
   const domains = new WeakMap<Runtime, ReturnType<typeof domain>>();
+  // The Host retains principal registration across Conversation configuration changes.
+  const owners = new WeakMap<Host, ReturnType<Host["connect"]>>();
   function domain(runtime: Runtime) {
     const services = new Map<
       string,
@@ -131,11 +133,15 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
       .bind(target, "bootstrap", check)
       .read();
     check();
-    const owner = host.connect("dynamite", [
-      "real_context.write",
-      "context_artifacts.write",
-      "model.infer",
-    ]);
+    let owner = owners.get(host);
+    if (!owner) {
+      owner = host.connect("dynamite", [
+        "real_context.write",
+        "context_artifacts.write",
+        "model.infer",
+      ]);
+      owners.set(host, owner);
+    }
     owner.activateStrategy({
       id: DEFAULT_STRATEGY_ID,
       hooks: ["real_context.write", "context_artifacts.write"],

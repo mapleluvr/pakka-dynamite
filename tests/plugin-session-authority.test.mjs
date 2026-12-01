@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { join } from "node:path";
+import { mkdir } from "node:fs/promises";
 import { createRuntime } from "@pakka/agent";
 import { createModels, createProvider } from "@earendil-works/pi-ai";
 import * as oac from "@earendil-works/pi-ai/api/openai-completions";
@@ -22,7 +23,9 @@ test("plugin authorizes the owning Session for reads, writes, receipts and revoc
     const primaryRoot = primary.view().conversations[0];
     const childRoot = child.view().conversations[0];
     assert.equal(primaryRoot.conversationId, childRoot.conversationId, "independent Sessions can reuse native IDs");
-    const target = await child.createConversation({ key: "nn" });
+    const catalog = child.catalog({ namespace: "plugin-reconfigure", maxDeliveries: 16, maxPending: 4 });
+    const [member] = await catalog.enroll([{ key: "nn", profile: "default", data: { phase: "active" } }], () => {});
+    let target = member.ref;
     assert.notEqual(target.conversationId, primaryRoot.conversationId);
     const people = await createPocketPeople({ runtime: primary, namespace: "plugin-people", resources: () => [...primary.view().conversations, ...child.view().conversations] });
     const owner = await people.initializeOwner("Owner");
@@ -59,6 +62,18 @@ test("plugin authorizes the owning Session for reads, writes, receipts and revoc
     await people.revokePerson(admin, childViewer.person.id);
     await assert.rejects(reader.read(), /denied/i);
 
+    const movedCwd = join(f.cwd, "moved");
+    await mkdir(movedCwd);
+    for (const cwd of [movedCwd, f.cwd]) {
+      const previous = target;
+      const configured = await catalog.configureAgent(target, { cwd }, () => {});
+      target = configured.ref;
+      assert.notEqual(target.incarnation, previous.incarnation);
+      await assert.rejects(api.read(), /changed|stale|mismatch/i);
+      api = bind(admin);
+      assert.equal((await api.read()).config.threshold.percentage, 43);
+      assert.equal((await api.receipt("child-save")).version, 1);
+    }
     const sessionFile = child.view().sessionFile;
     await child.close();
     child = await createRuntime({ ...config.runtime, reopenSessionFile: sessionFile });

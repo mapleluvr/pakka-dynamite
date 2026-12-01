@@ -127,7 +127,7 @@ Dynamite 原样提供 Book、固定版本、来源引用与获准回源能力，
 
 `client.checkEvidence(resolvedRefs)` 供已经解析的有界路径单独复查当前读权，每次至多 64 个引用；它不替代原 Book 结果的操作授权与读集校验。原生工具在 dispatch 和 Promise.race 之后，同时检查当前 invocation 和原结果，随后同步序列化。
 
-Patchouli 要改 Book 时调用 Dynamite 工具，要发表研究知识时调用 Memo 工具；两次操作分别检查授权并分别保存回执。宿主仓库的 `packages/memo/consumer/history/history-library.mjs` 使用真实 Compresser/Historian/MAS/工具协议演示这条链，确定性本地模型仅用于验证机械消费，不代表自由语义质量评估。
+Patchouli 要改 Book 时调用 Dynamite 工具，要发表研究知识时调用 Memo 工具；两次操作分别检查授权并分别保存回执。独立 `pakka-memo` 仓库的 `consumer/history/history-library.mjs` 使用真实 Compresser/Historian/MAS/工具协议演示这条链，确定性本地模型仅用于验证机械消费，不代表自由语义质量评估。
 
 ## 资源边界
 

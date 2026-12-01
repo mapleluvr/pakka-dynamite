@@ -15,4 +15,6 @@ Pakka Dynamite 是由宿主授权的上下文策略，负责编号、reduce、co
 
 ## 形成记录
 
+[配对领域仓库迁出](changes/domain-extraction.md)记录 Memo 组合消费入口及通用宿主开发配对的切换。
+
 [Tool Calling 初始记录](changes/tool-calling-artifacts.md)、[Conversation 独立策略](changes/compressor-repair-session.md)及其固定配对保留各自的版本意义。完整宿主变更由 OpenSpec 承接；本地执行材料在 `docs/.temp/`。

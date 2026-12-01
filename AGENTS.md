@@ -4,7 +4,7 @@ Begin or resume from docs/OVERVIEW.md, relevant docs/state declarations and igno
 
 Private migration from mapleluvr/pi-dynamite 49b09fc1528b451c060983b1d456ea3dc9faee7b. See docs/PAKKA-MIGRATION.md for the current delivery contract. Old Pi-native entry and documentation are migration inputs, not authority to bypass Pakka.
 
-- Keep the repository and npm package private. Only the parent may push to the verified private origin. No public uploads, npm publication, user credentials or paid model tests.
+- The operator authorized making this GitHub repository public after the 2026-12-01 domain extraction and validation. Keep the npm package private; npm publication requires a separate instruction. Only the parent may push to the verified origin. Keep credentials, raw verification evidence and evidence bundles local; do not use user credentials or paid models in automatic tests.
 - Preserve mature window/reduce/projection/protocol algorithms. Add failing behavioral regressions before changing behavior, then verify real public Pi 1.0.3 with local deterministic HTTP for integration.
 - Default production integration receives Pakka ports, never mutable Pi/session/registry objects or credentials. No default Pi extension registration or discovery.
 - Do not use TypeScript private as a runtime confinement guarantee; use closures or JavaScript # fields where confinement matters.
