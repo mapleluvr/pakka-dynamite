@@ -14,12 +14,12 @@
 
 ## 完整变更材料
 
-完整采用、设计和任务由宿主的 OpenSpec change `adopt-dynamite-sqlite-persistence` 承接：
+完整采用、设计和任务由宿主已归档的 OpenSpec change `adopt-dynamite-sqlite-persistence` 承接：
 
-- [proposal](../../../pakka/openspec/changes/adopt-dynamite-sqlite-persistence/proposal.md)
-- [design](../../../pakka/openspec/changes/adopt-dynamite-sqlite-persistence/design.md)
-- [tasks 与实际检查](../../../pakka/openspec/changes/adopt-dynamite-sqlite-persistence/tasks.md)
-- [Dynamite persistence delta](../../../pakka/openspec/changes/adopt-dynamite-sqlite-persistence/specs/dynamite-persistence/spec.md)
-- [Conversation runtime delta](../../../pakka/openspec/changes/adopt-dynamite-sqlite-persistence/specs/conversation-runtime/spec.md)
+- [proposal](../../../pakka/openspec/changes/archive/2026-11-02-adopt-dynamite-sqlite-persistence/proposal.md)
+- [design](../../../pakka/openspec/changes/archive/2026-11-02-adopt-dynamite-sqlite-persistence/design.md)
+- [tasks 与实际检查](../../../pakka/openspec/changes/archive/2026-11-02-adopt-dynamite-sqlite-persistence/tasks.md)
+- [Dynamite persistence delta](../../../pakka/openspec/changes/archive/2026-11-02-adopt-dynamite-sqlite-persistence/specs/dynamite-persistence/spec.md)
+- [Conversation runtime delta](../../../pakka/openspec/changes/archive/2026-11-02-adopt-dynamite-sqlite-persistence/specs/conversation-runtime/spec.md)
 
 当前声明在 [state/persistence](../state/persistence.md)，结构接口在 [ENGINE-PORTS](../ENGINE-PORTS.md)。[开发配对](../../integrations/pakka/pairing.json)固定所用宿主归档，[0.5.0 原 Conversation 配对](../../integrations/pakka/0.5.0-conversation-pairing.json)保留原身份；检查结论以实际版本和范围记在 tasks。

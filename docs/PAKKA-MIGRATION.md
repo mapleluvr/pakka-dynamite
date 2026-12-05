@@ -1,6 +1,6 @@
 # Pakka Dynamite migration — execution contract
 
-This document records the original Pi-to-Pakka migration, including its historical lane plan. The current Durable/MAS compatibility pairing and changed storage/fixture assumptions are in [DURABLE-COMPATIBILITY.md](DURABLE-COMPATIBILITY.md); those take precedence for `dynamite@0.2.0 × agent@0.5.0`. The safety and algorithm constraints below still apply.
+This document records the original Pi-to-Pakka migration and its constraints. The fixed `dynamite@0.2.0 × agent@0.5.0` decision is in [DURABLE-COMPATIBILITY](DURABLE-COMPATIBILITY.md); current contracts and pairing start at [OVERVIEW](OVERVIEW.md). Historical source identities and limits below retain their original scope.
 
 ## Scope
 
@@ -46,19 +46,6 @@ Keep algorithms and existing tests where their semantics remain valid. Separate 
 The default Pakka entry must not load/register the old Pi ExtensionAPI, claim native ctx, read auth, call Pi compact directly, or write uncontrolled session files. Pure summarizer framing and quality verification remain in the strategy. Legacy helper tests are evidence, not permission to keep a default runtime bypass.
 
 Public package should expose an explicit install/create service using a host strategy binding, typed reduce/flush/status/config operations as supported, and a tool adapter. Buildable declarations and an external package smoke are required. Avoid file: absolute runtime dependencies and symlink-only success.
-
-## Lane board — multi-seam classification
-
-This is multi-seam: host enforcement, strategy algorithm/runtime and cross-package integration have independently testable contracts. No child owns all three.
-
-| Lane | Repo / isolated cwd | Exclusive ownership | Next gate / handoff | Why separate |
-| --- | --- | --- | --- | --- |
-| host-control | ../migration-worktrees/pakka-host | Pakka agent host/types/pi-adapter, new scoped services and host tests/docs | Real-Pi RED/GREEN tests + committed API contract | Generic policy/SDK seam, no Dynamite algorithm |
-| dynamite-core | ../migration-worktrees/dynamite-core | Strategy runtime/projection/snapshot/store/compressor/config ports, package/build and unit tests | Regression RED/GREEN + committed injectable engine | No Pakka kernel implementation or arbitrary global grants |
-| integration | ../migration-worktrees/dynamite-integration and ../migration-worktrees/pakka-integration | Cherry-pick completed component handoffs; default plugin adapter, cross-package tests, packaging/docs and narrow glue fixes | External tarball/local HTTP acceptance + commits in both trees | Starts only after component handoffs; missing major contracts escalate rather than get invented here |
-| independent-review | Same integrated candidates, read-only | Inspect actual diffs, protocols and executable evidence; no implementation | Evidence-backed P0/P1/P2 findings and verdict | Fresh context; parent retains final disposition |
-
-The parent prepares baseline commits/worktrees, owns final synthesis, acceptance and push. Writers may commit ONLY their assigned local branch and must finish with an empty index. They may not push, publish, alter sibling worktrees, change credentials, spawn agents or silently reduce scope. Reports use runtime-bound output artifacts, not repo-root scratch reports.
 
 ## Required cross-package acceptance
 

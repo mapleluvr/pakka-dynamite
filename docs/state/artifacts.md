@@ -12,6 +12,10 @@ Pakka-dynamite maintains one long-lived pi-durable Compresser Session serving ex
 
 Bootstrap creates and shares the adapter-owned frozen container facade via inference.compresserSession; a service selects native repair with compressionSession: { maxCalls }, tool format and one allowlisted model. Every request uses its original source auxiliary policy/reservation/completion; the final exact receipt authorizes atomic adoption. Native mutable handles stay in Pakka. Source-local failures remain with their authorized work; genuinely shared storage faults retain their storage-wide fail-closed boundary. Reopen retains each child's state and quarantines unconfirmed work without replay. [Host state](../../../pakka/docs/state/compressor-session.md) and [formation/tasks](../changes/compressor-repair-session.md) own lifecycle and current implementation gaps.
 
+## Native projection
+
+Request projection preserves native call IDs, names, arguments and the visible call/result associations across source entries. A compaction block covers every visible entry in each association together or stays pending as `incomplete-tool-pair`; an already absent counterpart stays absent. Source and protected-tail checks precede application, and raw compressor input remains available independently of reduction. This shared engine/host boundary is exercised by [projection](../../tests/projection.test.mjs), [window](../../tests/window.test.mjs) and [runtime](../../tests/runtime.test.mjs) tests included by the default [test runner](../../scripts/test.mjs).
+
 ## Representation
 
 Each graph contains id, title, nodes, edges and annotations. Nodes contain id, label and sourceEntryIds. Edges contain from, to, label and sourceEntryIds and name existing graph-local nodes. Annotations contain nodeIds, text and sourceEntryIds; an empty nodeIds list addresses the graph as a whole. IDs are unique within their scope. Graphs may be disconnected and the graphs array may be empty.

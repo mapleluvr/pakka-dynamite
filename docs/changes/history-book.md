@@ -34,13 +34,13 @@ state 明确正文、图与已保存引用按对象自身授权，实际回源�
 
 2026-11-10 用户批准 Historian/History Book opt-in 方案。用户明确 History Book 属于 Dynamite，普通 Agent 可直接查询、使用和编辑；Memo 的 Patchouli 研究产物并形成图书馆知识。每 Book 串行、每批独立原生 Conversation 与双域原结果核对承接现有 Compresser 机制；新的持久读取避免整体 journal/frame 物化。
 
-当前预期见 [history-book](../state/history-book.md)。完整跨仓形成记录位于宿主的 `pakka/history-book` 分支：
-[proposal](https://github.com/mapleluvr/pakka/blob/pakka/history-book/openspec/changes/add-history-book/proposal.md)、
-[design](https://github.com/mapleluvr/pakka/blob/pakka/history-book/openspec/changes/add-history-book/design.md)、
-[tasks](https://github.com/mapleluvr/pakka/blob/pakka/history-book/openspec/changes/add-history-book/tasks.md)、
-[delta spec](https://github.com/mapleluvr/pakka/blob/pakka/history-book/openspec/changes/add-history-book/specs/history-book/spec.md)。
+当前预期见 [history-book](../state/history-book.md)。完整跨仓形成记录由宿主的归档承接：
+[proposal](../../../pakka/openspec/changes/archive/2026-12-01-add-history-book/proposal.md)、
+[design](../../../pakka/openspec/changes/archive/2026-12-01-add-history-book/design.md)、
+[tasks](../../../pakka/openspec/changes/archive/2026-12-01-add-history-book/tasks.md)、
+[delta spec](../../../pakka/openspec/changes/archive/2026-12-01-add-history-book/specs/history-book/spec.md)。
 已有契约见 [persistence](../state/persistence.md) 与 [artifacts](../state/artifacts.md)。
 
-实施基线为成功 fetch 的 e074c14，宿主为 dev cc1cdd8。计划与原始验证保存在 docs/.temp；实际交付需独立安装消费、影响域回归及审查。两轮独立交叉审查促成退休终态、补注身份与版本范围授权、首次读取停机、来源预算及初始化清理修正；随后将祖先证据读集带到最外层发布点，并为外部来源续页绑定原窗口的有序引用指纹。受控读取屏障、换序与只移除最终复查的局部负对照分别保留独立缺陷检测能力。补查还复现 Book 公共异步包装层及来源目录、实体和搜索结果的发布间隙；共同返回层在末次 await 后授权，元数据页按固定版本收集实体证据并分窗口同步复查。
+实施基线为成功 fetch 的 e074c14，宿主为 dev cc1cdd8。当时计划位于 docs/.temp；采用的边界现由 state 与宿主归档完整承接，原设计中的 Memo 适配和引用连带授权以本记录后续纠偏为准。过期设计稿退场；独立语义效果评估与 Agentic 扩读仍按[研究说明](../dynamite-design-notes.md)另行定范围与预算。固定验收与证据身份保留在 verification。两轮独立交叉审查促成退休终态、补注身份与版本范围授权、首次读取停机、来源预算及初始化清理修正；随后将祖先证据读集带到最外层发布点，并为外部来源续页绑定原窗口的有序引用指纹。受控读取屏障、换序与只移除最终复查的局部负对照分别保留独立缺陷检测能力。补查还复现 Book 公共异步包装层及来源目录、实体和搜索结果的发布间隙；共同返回层在末次 await 后授权，元数据页按固定版本收集实体证据并分窗口同步复查。
 
 第三轮已完成的两份首轮意见继续指出：Source 的末次读集遗漏返回子引用，原生工具新增 await 后只检查 invocation 而未保留 Book 自定义权限。真实原生调用在 scope 仍有效时泄露正文和摘要；已提交编辑还会在最终撤权后报告成功。由此将机制收敛为 `checkPublication(result)`：每个 Client 以弱键绑定原冻结结果与原操作的同步权限校验，保留固定引用而不另存正文；Source 和原生工具把它带到最终发布点。Source 只保留终点页与所发布元数据的结果校验，祖先仍检查实际路径；未选中的中间兄弟来源撤权对照保证没有把临时导航页全部纳入叶发布授权。读取拒绝、已提交写入 unknown、原回执核对、对象身份拒绝及最后检查删除负对照各自有独立运行断言。
