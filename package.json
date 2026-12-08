@@ -2,7 +2,7 @@
   "name": "@pakka/dynamite",
   "private": true,
   "version": "0.5.0",
-  "description": "Headless Dynamite strategy engine for a governed Pakka host.",
+  "description": "Pakka Conversation context workbench: source retrieval, request compression, History Book and optional WebUI.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -10,12 +10,25 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./webui": {
+      "types": "./dist/webui.d.ts",
+      "import": "./dist/webui.js"
     }
   },
   "files": [
     "dist/**",
     "docs/OVERVIEW.md",
     "docs/ENGINE-PORTS.md",
+    "docs/CONTEXT-WORKBENCH.md",
+    "docs/CONTEXT-RETRIEVAL.md",
+    "docs/state/context-workbench.md",
+    "docs/state/webui.md",
+    "docs/changes/context-workbench.md",
+    "docs/verification/context-workbench-2026-12-08.md",
+    "docs/verification/retrieval-study-2026-12-08.md",
+    "docs/verification/p1p4-study-2026-12-08.md",
+    "skills/dynamite-memory/SKILL.md",
     "docs/HISTORY-BOOK.md",
     "docs/state/history-book.md",
     "docs/changes/history-book.md",
@@ -32,6 +45,7 @@
     "integrations/pakka/0.5.0-conversation-pairing.json",
     "integrations/pakka/0.5.0-sqlite-pairing.json",
     "integrations/pakka/0.5.0-history-trial-pairing.json",
+    "integrations/pakka/0.5.0-webui-pairing.json",
     "examples/headless.mjs",
     "examples/history-book.mjs",
     "examples/local-pakka.mjs",
@@ -42,27 +56,57 @@
     "test": "node scripts/test.mjs",
     "test:integration": "node scripts/test.mjs --integration",
     "typecheck": "tsc --noEmit",
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node scripts/build-webui.mjs",
     "example": "node examples/headless.mjs",
     "example:pakka": "node examples/local-pakka.mjs",
     "example:history": "node examples/history-book.mjs",
     "smoke:package": "npm run build && node scripts/package-smoke.mjs",
+    "smoke:history": "node scripts/history-smoke.mjs",
     "pack:check": "npm pack --dry-run"
   },
   "peerDependencies": {
-    "@pakka/agent": "0.7.0"
+    "@pakka/agent": "0.7.0",
+    "@pakka/protocol": "0.1.0",
+    "@pakka/webui": "0.1.0",
+    "@pakka/webui-sdk": "0.1.0",
+    "react": ">=19 <20"
+  },
+  "peerDependenciesMeta": {
+    "@pakka/webui": {
+      "optional": true
+    },
+    "@pakka/protocol": {
+      "optional": true
+    },
+    "@pakka/webui-sdk": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    }
   },
   "devDependencies": {
-    "@earendil-works/chord": "1.4.0",
-    "@earendil-works/pi-agent-core": "1.4.0",
-    "@earendil-works/pi-ai": "1.4.0",
-    "@earendil-works/pi-codemode": "1.4.0",
-    "@earendil-works/pi-coding-agent": "1.4.0",
-    "@earendil-works/pi-mcp": "1.4.0",
-    "@earendil-works/pi-telemetry": "1.4.0",
-    "@earendil-works/pi-tui": "1.4.0",
+    "@astryxdesign/core": "0.7.15",
+    "@earendil-works/chord": "^1.7.0",
+    "@earendil-works/pi-agent-core": "^1.7.0",
+    "@earendil-works/pi-ai": "^1.7.0",
+    "@earendil-works/pi-codemode": "^1.7.0",
+    "@earendil-works/pi-coding-agent": "^1.7.0",
+    "@earendil-works/pi-mcp": "^1.7.0",
+    "@earendil-works/pi-telemetry": "^1.7.0",
+    "@earendil-works/pi-tui": "^1.7.0",
     "@pakka/agent": "file:artifacts/dependencies/pakka-agent-0.7.0.tgz",
+    "@pakka/client": "file:artifacts/dependencies/pakka-client-0.1.0.tgz",
+    "@pakka/mas": "file:artifacts/dependencies/pakka-mas-0.4.0.tgz",
+    "@pakka/protocol": "file:artifacts/dependencies/pakka-protocol-803b11d5ab709291.tgz",
+    "@pakka/server": "file:artifacts/dependencies/pakka-server-0.6.0-3d41d1d8e7b58d37.tgz",
+    "@pakka/webui": "file:artifacts/dependencies/pakka-webui-0.1.0-85f293f8694c97bf.tgz",
+    "@pakka/webui-sdk": "file:artifacts/dependencies/pakka-webui-sdk.tgz",
     "@types/node": "26.6.4",
+    "@types/react": "19.3.0",
+    "esbuild": "0.28.2",
+    "prettier": "3.6.2",
+    "react": "19.3.1",
     "typescript": "7.0.2"
   }
 }

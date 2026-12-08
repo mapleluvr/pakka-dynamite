@@ -56,6 +56,7 @@ const hostPack={name:packedHost.name,version:packedHost.version,filename:basenam
 copyFileSync(hostTar,join(consumer,hostPack.filename));
 const strategyPack = JSON.parse(run("strategy-pack", [npmCli, "pack", "--json", "--ignore-scripts", "--pack-destination", consumer], root))[0];
 assert.ok(strategyPack.files.every(file => !file.path.startsWith("artifacts/") && !file.path.includes("node_modules") && !file.path.endsWith(".tgz")));
+for (const path of ["skills/dynamite-memory/SKILL.md", "docs/CONTEXT-WORKBENCH.md", "dist/src/context-compiler.js", "dist/src/context-retrieval.js"]) assert.ok(strategyPack.files.some(file => file.path === path), "Missing context-workbench delivery: " + path);
 writeFileSync(join(consumer, "package.json"), JSON.stringify({ name: "dynamite-external-consumer", private: true, type: "module", dependencies: { "@pakka/agent": "file:./" + hostPack.filename, "@pakka/dynamite": "file:./" + strategyPack.filename }, devDependencies: { typescript: "7.0.2", "@types/node": "26.6.4" } }, null, 2));
 run("install", [npmCli, "install", "--ignore-scripts", "--no-audit", "--no-fund", "--registry=https://registry.npmjs.org"], consumer);
 const installed = JSON.parse(readFileSync(join(consumer, "node_modules/@pakka/dynamite/package.json"), "utf8"));
@@ -67,9 +68,16 @@ assert.equal(existsSync(join(consumer, "node_modules/@pakka/dynamite/artifacts")
 for (const name of ["@pakka/agent", "@pakka/dynamite"]) { const path = join(consumer, "node_modules", name); assert.equal(lstatSync(path).isSymbolicLink(), false); assert.equal(realpathSync(path), path); }
 const tree = JSON.parse(run("dependency-tree", [npmCli, "ls", "--all", "--json"], consumer));
 writeFileSync(join(consumer,"dependency-tree.json"),JSON.stringify(tree,null,2));
-// The delivered host's existing cut/artifact/inference smoke remains independent.
-copyFileSync(join(hostRoot, "scripts", "consumer-smoke.mjs"), join(consumer, "host-smoke.mjs"));
-copyFileSync(join(hostRoot, "scripts", "consumer-native-storage.mjs"), join(consumer, "consumer-native-storage.mjs"));
+// Read the compatibility smoke from the recorded source baseline; newer checkout
+// layouts must not silently change this fixed archive's acceptance input.
+assert.match(pairing.host.sourceBase, /^[a-f0-9]{40}$/);
+const hostSmokeSources = [];
+for (const [source,target] of [["scripts/consumer-smoke.mjs","host-smoke.mjs"],["scripts/consumer-native-storage.mjs","consumer-native-storage.mjs"]]) {
+ const result=spawnSync("git",["-C",hostRoot,"show",pairing.host.sourceBase+":"+source],{env,encoding:"utf8",maxBuffer:1024*1024});
+ assert.equal(result.status,0,"Missing pinned host consumer: "+source+"\n"+result.stderr);
+ writeFileSync(join(consumer,target),result.stdout);
+ hostSmokeSources.push({source,base:pairing.host.sourceBase,sha256:createHash("sha256").update(result.stdout).digest("hex")});
+}
 run("host-smoke", ["--experimental-import-meta-resolve", "host-smoke.mjs"], consumer);
 // Copy unchanged behavior tests; rewrite ONLY their public imports to compiled exports.
 mkdirSync(join(consumer, "tests", "helpers"), { recursive: true });
@@ -109,7 +117,7 @@ for(const name of readdirSync(env.DYNAMITE_TEST_ARTIFACTS)){
  if(existsSync(join(dir,"server-errors.json"))) errors+=JSON.parse(readFileSync(join(dir,"server-errors.json"),"utf8")).length;
 }
 assert.ok(requests>0);assert.equal(errors,0);
-const summary = { consumer, node: process.version,npmCache: npmCache ? "explicit-public-package-cache" : "isolated-cold-cache",integrationTests: counts(integrationOutput),testFiles:integrationTests,declarations: "passed",inventory,providerRequests:requests,providerErrors:errors,
+const summary = { consumer, hostSmokeSources, node: process.version,npmCache: npmCache ? "explicit-public-package-cache" : "isolated-cold-cache",integrationTests: counts(integrationOutput),testFiles:integrationTests,declarations: "passed",inventory,providerRequests:requests,providerErrors:errors,
  tarballs: [hostPack, strategyPack].map(packed => ({ name: packed.name, version: packed.version, path: join(consumer, packed.filename), shasum: packed.shasum, sha256:digest(join(consumer,packed.filename)),integrity:packed.integrity,files:packed.fileCount??packed.files.length })), evidence: join(consumer, "evidence") };
 assert.ok(beneath(realpathSync.native(tmpdir()), consumer));
 writeFileSync(join(artifacts, "summary.json"), JSON.stringify(summary, null, 2) + "\n");

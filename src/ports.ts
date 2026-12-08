@@ -27,6 +27,8 @@ export type RuntimeFrame = {
 	}[];
 	protectedBoundaryIds?: readonly string[];
 	usage?: ContextUsageLike;
+	/** Host estimate of the prepared source request, including its unbilled tail. */
+	requestTokens?: number;
 	artifacts: { key: string; version: string; records: readonly unknown[] };
 };
 export type HostView = {
@@ -37,6 +39,9 @@ export type ModelIdentity = { provider: string; id: string };
 /** One exact window and previous context for an entire retry/fallback chain. */
 export type CompressionScope = {
 	planId: string;
+	/** Fixed Agent-requested operation, carried through native work recovery. */
+	change?: import("./store.ts").BlockRecord["change"];
+	instructions?: string;
 	/** Stable request construction input; adoption allocates the actual free block id. */
 	inputBlockId?: number;
 	basis: unknown;

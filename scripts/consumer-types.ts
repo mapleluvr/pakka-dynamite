@@ -1,6 +1,12 @@
 import {
+	createDynamiteSettings,
+	type DynamiteSettingsRequest,
 	createDynamite,
 	createDynamiteTool,
+	createDynamiteTools,
+	createContextIndex,
+	compileContext,
+	type ContextCompiler,
 	DynamiteRuntime,
 	type DynamiteOptions,
 	type DynamiteService,
@@ -29,6 +35,17 @@ import {
 	type StrategyBinding,
 } from "@pakka/agent";
 
+export async function saveSettings(
+  store: ReturnType<typeof createDynamiteSettings>,
+  target: {sessionId: string; conversationId: string},
+  input: DynamiteSettingsRequest,
+  check: () => void,
+) {
+  const client = store.bind(target, "owner", check);
+  const saved = await client.save(input);
+  return {saved, original: await client.receipt(input.requestId), current: await client.read()};
+}
+
 export function install(binding: StrategyBinding, options: DynamiteOptions): DynamiteService {
 	const service = createDynamite(binding, options);
 	const tool: NonNullable<HostOptions["tools"]>[number] = createDynamiteTool(() => service);
@@ -45,6 +62,14 @@ export function install(binding: StrategyBinding, options: DynamiteOptions): Dyn
 	void service.waitForCompression();
 	void service.recover();
 	return service;
+}
+export async function contextWorkbench(service: DynamiteService, compiler: ContextCompiler) {
+  const tools = createDynamiteTools(() => service);
+  const page = service.search({ query: "identifier", mode: "exact" });
+  if (page.hits[0]) service.expand({ id:page.hits[0].id,version:page.hits[0].version });
+  const target = await service.prepareCompilation({ id: "external", tags: "#1-2" });
+  await compileContext(target, compiler, "Preserve exact identifiers");
+  return { tools, receipt: await service.changes(), factory: createContextIndex };
 }
 export function construct(base: HostBase): DynamiteRuntime {
 	return new DynamiteRuntime(base);

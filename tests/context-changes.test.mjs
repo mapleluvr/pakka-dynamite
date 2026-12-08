@@ -1,0 +1,276 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { DynamiteRuntime } from "../src/runtime.ts";
+import { contentFingerprint } from "../src/compressor.ts";
+import { decodeRecords } from "../src/store.ts";
+import { parseTags } from "../src/tags.ts";
+
+function fixture(config = {}) {
+  const entries = Array.from({ length: 24 }, (_, i) => ({
+    id: `e${i + 1}`,
+    parentId: i ? `e${i}` : null,
+    type: "message",
+    message: { role: i % 2 ? "assistant" : "user", content: `source-${i + 1}` },
+  }));
+  const frame = {
+    basis: {},
+    lifecycle: { generation: 1, navigation: "a", owner: "owner" },
+    session: { sessionId: "session", cwd: "/project" },
+    leafId: "e24",
+    fileEntries: entries,
+    rawMessages: entries.map((e) => ({ entryId: e.id, messages: [e.message] })),
+    contextEntries: entries.map((e) => ({
+      entry: e,
+      messages: [e.message],
+      contentVersion: "v-" + e.id,
+    })),
+    usage: { tokens: 100, percent: 1, contextWindow: 10000 },
+    artifacts: { key: "test", version: "0", records: [] },
+  };
+  let calls = 0;
+  const ports = {
+    append(input) {
+      assert.equal(input.expectedVersion, frame.artifacts.version);
+      decodeRecords(input.records);
+      frame.artifacts = {
+        ...frame.artifacts,
+        version: String(Number(frame.artifacts.version) + 1),
+        records: [
+          ...frame.artifacts.records,
+          ...structuredClone(input.records),
+        ],
+      };
+      return { status: "committed", version: frame.artifacts.version };
+    },
+    createJob() {
+      return {
+        signal: new AbortController().signal,
+        check() {},
+        async infer() {
+          calls++;
+          throw Error("Unexpected inference");
+        },
+      };
+    },
+  };
+  const options = {
+    config: { protectedTail: { steps: 2, tokens: 1 }, ...config },
+    ports,
+  };
+  return {
+    frame,
+    options,
+    runtime: new DynamiteRuntime(options),
+    view: { readFrame: () => frame },
+    get calls() {
+      return calls;
+    },
+    seed(from, to, id) {
+      const parts = frame.contextEntries.slice(from - 1, to);
+      frame.artifacts.records.push({
+        type: "block",
+        id: "block-" + id,
+        blockId: id,
+        runId: "run-" + id,
+        timestamp: "2026-12-08",
+        atHostEntryId: "e24",
+        originalBlockIds: parts.map((p) => p.entry.id),
+        text: "background-" + id,
+        verified: true,
+        sourceFingerprint: contentFingerprint(parts.flatMap((p) => p.messages)),
+        sourceContentVersions: parts.map((p) => p.contentVersion),
+        contextContentVersions: [],
+      });
+    },
+  };
+}
+
+test("direct replacement is queued, idempotent, persists without invented inference, and survives reopen", async () => {
+  const f = fixture();
+  const input = {
+    id: "change-1",
+    tags: "#3-6",
+    replacementText: "Keep the revised conclusion.",
+  };
+  const a = await f.runtime.submitCompression(input, f.view);
+  assert.equal(a.state, "queued");
+  assert.deepEqual(a.sourceEntryIds, ["e3", "e4", "e5", "e6"]);
+  assert.equal((await f.runtime.projection(f.view)).summaryRanges.length, 0);
+  assert.deepEqual(await f.runtime.submitCompression(input, f.view), a);
+  assert.equal(f.frame.artifacts.records.length, 1);
+  await assert.rejects(
+    f.runtime.submitCompression(
+      { ...input, replacementText: "different" },
+      f.view,
+    ),
+    /identity|different/,
+  );
+  await f.runtime.flush(f.view);
+  const reopened = new DynamiteRuntime(f.options);
+  const projection = await reopened.projection(f.view);
+  assert.equal(projection.summaryRanges.length, 1);
+  assert.match(projection.summaryRanges[0].text, /revised conclusion/);
+  assert.equal(f.calls, 0);
+  assert.equal(
+    f.frame.artifacts.records.filter((r) => r.type === "run").length,
+    0,
+  );
+});
+
+test("partial overlap across two applied blocks restores only residual raw sources and never revives retired candidates", async () => {
+  const f = fixture();
+  f.seed(1, 6, 1);
+  f.seed(7, 12, 2);
+  await f.runtime.flush(f.view);
+  const receipt = await f.runtime.submitCompression(
+    {
+      id: "cross",
+      tags: "#3-10",
+      replacementText: "New cross-block understanding.",
+    },
+    f.view,
+  );
+  assert.deepEqual(receipt.residualEntryIds, ["e1", "e2", "e11", "e12"]);
+  await f.runtime.flush(f.view);
+  const p = await f.runtime.projection(f.view);
+  assert.equal(p.summaryRanges.length, 1);
+  assert.deepEqual(
+    p.summaryRanges[0].sourceEntryIds,
+    Array.from({ length: 8 }, (_, i) => "e" + (i + 3)),
+  );
+  assert.ok(p.entryPatches.some((e) => e.entryId === "e1"));
+  f.seed(1, 6, 4);
+  await f.runtime.flush(f.view);
+  const reopened = new DynamiteRuntime(f.options);
+  assert.equal((await reopened.projection(f.view)).summaryRanges.length, 1);
+  assert.equal(
+    f.frame.artifacts.records.filter((r) => r.type === "block").length,
+    4,
+  );
+});
+
+test("direct replacement preserves target boundaries and rejects version ABA before adoption", async () => {
+  const f = fixture();
+  await assert.rejects(
+    f.runtime.submitCompression(
+      { id: "hole", tags: "#2,#4", replacementText: "bad gap" },
+      f.view,
+    ),
+    /contiguous/,
+  );
+  await f.runtime.submitCompression(
+    { id: "aba", tags: "#3-6", replacementText: "stable proof" },
+    f.view,
+  );
+  f.frame.contextEntries[3].contentVersion = "edited-back";
+  await f.runtime.flush(f.view);
+  assert.equal((await f.runtime.projection(f.view)).summaryRanges.length, 0);
+});
+
+test("external compiler detects a source version ABA across its asynchronous processing", async () => {
+  const f = fixture();
+  const target = await f.runtime.prepareCompilation(
+    { id: "compiler", tags: "#3-6" },
+    f.view,
+  );
+  f.frame.contextEntries[3].contentVersion = "v-edited-back";
+  await assert.rejects(
+    target.submit("An old draft must not be adopted"),
+    /version changed/,
+  );
+  assert.equal(f.frame.artifacts.records.length, 0);
+});
+
+test("Force refuses a missing model window instead of silently disabling the configured guard", async () => {
+  const f=fixture({forceThresholdPercentage:90});delete f.frame.usage.contextWindow;
+  await assert.rejects(f.runtime.projection(f.view), /Force-Compact.*window/);
+});
+
+test("Force applies one background round in agent mode and refuses an oversized protected request", async () => {
+  const f = fixture({ applicationMode: "agent", forceThresholdPercentage: 90 });
+  f.seed(1, 16, 1);
+  f.frame.requestTokens = 9500;
+  const p = await f.runtime.projection(f.view);
+  assert.equal(p.summaryRanges.length, 1);
+  assert.equal(f.frame.artifacts.records.at(-1).lastTrigger.cause, "force");
+  const blocked = fixture({
+    applicationMode: "agent",
+    forceThresholdPercentage: 90,
+  });
+  blocked.frame.requestTokens = 9500;
+  await assert.rejects(
+    blocked.runtime.projection(blocked.view),
+    /Force-Compact/,
+  );
+});
+
+test("delegated compression works with background generation disabled and records real usage", async () => {
+  const f = fixture({ applicationMode: "agent" });
+  let calls = 0;
+  f.options.ports.createJob = () => ({
+    signal: new AbortController().signal,
+    check() {},
+    async infer(request) {
+      calls++;
+      assert.match(request.instructions, /preserve identifiers/);
+      return {
+        text: "Keep exact identifiers and the corrected implementation facts. This is the fixed delegated summary for the selected source range.",
+        model: request.model,
+        attemptId: "attempt-1",
+        usage: { input: 50, output: 20, cacheRead: 0, cacheWrite: 0 },
+      };
+    },
+  });
+  const request = {
+    id: "delegate",
+    tags: "#3-6",
+    instructions: "preserve identifiers",
+  };
+  const receipt = await f.runtime.delegateCompression(request, f.view, {
+    model: { provider: "local", id: "summary" },
+    attemptsPerModel: 1,
+  });
+  assert.equal(receipt.state, "queued");
+  assert.equal(calls, 1);
+  await f.runtime.flush(f.view);
+  assert.equal((await f.runtime.projection(f.view)).summaryRanges.length, 1);
+  assert.equal(
+    f.frame.artifacts.records.find((r) => r.type === "run").usage.input,
+    50,
+  );
+  await f.runtime.delegateCompression(request, f.view, {
+    model: { provider: "local", id: "summary" },
+    attemptsPerModel: 1,
+  });
+  assert.equal(calls, 1);
+});
+
+test("agent application mode applies active work while leaving background candidates queued", async () => {
+  const f = fixture({ applicationMode: "agent" });
+  f.seed(1, 4, 1);
+  await f.runtime.submitCompression(
+    { id: "active", tags: "#5-8", replacementText: "active summary" },
+    f.view,
+  );
+  await f.runtime.reduce(
+    parseTags("#9").targets,
+    "model",
+    f.view,
+    "obsolete result",
+  );
+  await f.runtime.flush(f.view);
+  const p = await f.runtime.projection(f.view);
+  assert.equal(p.summaryRanges.length, 1);
+  assert.deepEqual(p.summaryRanges[0].sourceEntryIds, ["e5", "e6", "e7", "e8"]);
+  assert.ok(
+    p.entryPatches.some(
+      (e) => e.entryId === "e9" && JSON.stringify(e).includes("omitted"),
+    ),
+  );
+  assert.equal(
+    f.frame.artifacts.records.find(
+      (r) => r.type === "reduce" && r.op === "queue",
+    ).reason,
+    "obsolete result",
+  );
+});

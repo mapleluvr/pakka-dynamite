@@ -1,6 +1,6 @@
 # pi-dynamite
 
-pi-dynamite is a Pi Coding Agent extension. Its runtime contract is defined in [ctx-runtime-model.md](ctx-runtime-model.md). The historical product-design discussion is kept separately in [dynamite-design-notes.md](dynamite-design-notes.md); proposals there are not promises about the current runtime.
+This is the original Pi Coding Agent extension charter, paired with the historical [runtime model](ctx-runtime-model.md). Current Pakka contracts start at [OVERVIEW](OVERVIEW.md). The historical product-design discussion is kept separately in [dynamite-design-notes.md](dynamite-design-notes.md); proposals there are not promises about the current runtime.
 
 ## Runtime ownership
 

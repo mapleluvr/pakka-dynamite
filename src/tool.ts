@@ -25,7 +25,7 @@ export const CTX_REDUCE_PARAMETERS = {
 		},
 		reason: {
 			type: "string",
-			description: "Short reason, shown in the session info.",
+			description: "Optional short reason recorded with the queued reduction.",
 		},
 	},
 	required: ["tags"],
@@ -33,7 +33,7 @@ export const CTX_REDUCE_PARAMETERS = {
 } as const;
 
 export const CTX_REDUCE_DESCRIPTION =
-	"Queue context messages or finished compaction blocks for removal. Queued items are removed from the next request at the next trigger (a /ctx-flush or the threshold trigger), not immediately. Use it for material you no longer need: finished tool output, superseded plans, or a stale compaction block.";
+	"Queue numbered messages or Compaction:N blocks to leave future model requests. At a threshold or operator flush, eligible items leave the projection; protected items wait. Original entries remain available through ctx_search and ctx_expand when installed. Keep current instructions and still-needed evidence.";
 
 export type ReduceToolDeps = {
 	runtime: DynamiteRuntime;
@@ -63,7 +63,7 @@ export function createReduceTool(deps: ReduceToolDeps) {
 				);
 			}
 
-			const result = await deps.runtime.reduce(parsed.targets, "model", deps.view(ctx));
+			const result = await deps.runtime.reduce(parsed.targets, "model", deps.view(ctx), params.reason);
 			const lines: string[] = [];
 			if (result.accepted.length > 0) {
 				lines.push(
@@ -80,7 +80,7 @@ export function createReduceTool(deps: ReduceToolDeps) {
 				);
 			}
 			lines.push(
-				"Removal happens at the next trigger (occupancy, queue threshold, or /ctx-flush), not in this turn.",
+				"Eligible items leave the request at an occupancy or queue trigger, or an operator flush. Protected items wait; original history is retained.",
 			);
 			return { content: [{ type: "text", text: lines.join("\n") }], details: undefined };
 		},

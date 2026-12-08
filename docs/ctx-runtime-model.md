@@ -1,6 +1,6 @@
 # Runtime Model
 
-This document describes the implemented pi-dynamite behavior. Product ideas that are not part of the implementation are explicitly separated in [dynamite-design-notes.md](dynamite-design-notes.md).
+This document records the original Pi extension behavior and its assumptions. Current Pakka contracts start at [OVERVIEW](OVERVIEW.md); the original proposals and unresolved research remain in [design notes](dynamite-design-notes.md).
 
 ## 1. Pi integration boundary
 
@@ -83,23 +83,23 @@ A run finishes after the hook that started it has returned, so the completion pa
 
 The default file is `<Pi agent directory>/dynamite/config.json`, where the agent directory comes from Pi's `getAgentDir()` API.
 
-| Setting | Default | Constraint / meaning |
-| --- | ---: | --- |
-| `enabled` | `true` | Disable to leave the request untouched. |
-| `autoCompress` | `false` | Opt-in background summarization. |
-| Occupancy threshold | 65% | Percentage mode; clamped to 80%. |
-| `protectedTail.steps` | 10 | Recent agentic steps; minimum 2. |
-| `protectedTail.tokens` | 20,000 | Recent estimated/measured prompt tokens; either tail rule protects. |
-| `compressionWindowTokens` | 20,000 | Minimum worthwhile raw window. |
-| `compressionMaxWindowTokens` | 60,000 | Maximum window, except for one oversized atomic step. |
-| `compressionContextSteps` | 4 | Assistant steps of earlier, already-compressed context sent before the target; 0 sends the target alone. |
-| `compressionMaxOutputTokens` | `0` | Provider `maxTokens` override; 0 leaves the cap to the model/provider. |
-| `compressionAttemptsPerModel` | `3` | Calls for each fixed window on each model before moving to the next fallback. |
-| `compressionFallbackModels` | `[]` | Ordered `provider/model` fallback chain after the configured primary. |
-| `compressionFallbackToSessionModel` | `false` | Append the active session model after configured fallbacks. |
-| `compressionModel` | session model | Optional `provider/model` primary override for background summaries. |
-| `compressionThinkingLevel` | unset | Optional Pi thinking level (`off` through `max`); when using the session model, unset inherits the active session level. |
-| `queueThresholdTokens` | 30,000 | Actionable queued raw-region tokens for a normal trigger. |
+| Setting                             |       Default | Constraint / meaning                                                                                                     |
+| ----------------------------------- | ------------: | ------------------------------------------------------------------------------------------------------------------------ |
+| `enabled`                           |        `true` | Disable to leave the request untouched.                                                                                  |
+| `autoCompress`                      |       `false` | Opt-in background summarization.                                                                                         |
+| Occupancy threshold                 |           65% | Percentage mode; clamped to 80%.                                                                                         |
+| `protectedTail.steps`               |            10 | Recent agentic steps; minimum 2.                                                                                         |
+| `protectedTail.tokens`              |        20,000 | Recent estimated/measured prompt tokens; either tail rule protects.                                                      |
+| `compressionWindowTokens`           |        20,000 | Minimum worthwhile raw window.                                                                                           |
+| `compressionMaxWindowTokens`        |        60,000 | Maximum window, except for one oversized atomic step.                                                                    |
+| `compressionContextSteps`           |             4 | Assistant steps of earlier, already-compressed context sent before the target; 0 sends the target alone.                 |
+| `compressionMaxOutputTokens`        |           `0` | Provider `maxTokens` override; 0 leaves the cap to the model/provider.                                                   |
+| `compressionAttemptsPerModel`       |           `3` | Calls for each fixed window on each model before moving to the next fallback.                                            |
+| `compressionFallbackModels`         |          `[]` | Ordered `provider/model` fallback chain after the configured primary.                                                    |
+| `compressionFallbackToSessionModel` |       `false` | Append the active session model after configured fallbacks.                                                              |
+| `compressionModel`                  | session model | Optional `provider/model` primary override for background summaries.                                                     |
+| `compressionThinkingLevel`          |         unset | Optional Pi thinking level (`off` through `max`); when using the session model, unset inherits the active session level. |
+| `queueThresholdTokens`              |        30,000 | Actionable queued raw-region tokens for a normal trigger.                                                                |
 
 `/dynamite` opens a two-pane settings panel in TUI hosts: categories on the left, that category's fields and current values on the right. Settings are grouped into General, Trigger, Protected tail, Compression window, Compressor, and Status & actions. The panel is a Pi custom component, so it is TUI-only; RPC, JSON, and print hosts keep the plain select/input dialog path, and a UI-less execution reports the configuration path instead of rendering a terminal component.
 
@@ -131,12 +131,12 @@ Sidecar I/O never writes to Pi's session file. A read-only command does not crea
 
 ## 8. Commands and tool
 
-| Interface | Behavior |
-| --- | --- |
-| `/ctx-info [sessionId]` | Show active state or a sidecar-only report. |
-| `/ctx-reduce <tags>` | Queue message or block targets. |
-| `/ctx-flush` | Apply a trigger immediately. |
-| `/dynamite` | Open the settings panel (two-pane TUI; select/input dialogs on other hosts). |
-| `ctx_reduce` | Model-callable equivalent of queueing reductions; invalid tags fail as a tool error. |
+| Interface               | Behavior                                                                             |
+| ----------------------- | ------------------------------------------------------------------------------------ |
+| `/ctx-info [sessionId]` | Show active state or a sidecar-only report.                                          |
+| `/ctx-reduce <tags>`    | Queue message or block targets.                                                      |
+| `/ctx-flush`            | Apply a trigger immediately.                                                         |
+| `/dynamite`             | Open the settings panel (two-pane TUI; select/input dialogs on other hosts).         |
+| `ctx_reduce`            | Model-callable equivalent of queueing reductions; invalid tags fail as a tool error. |
 
 Pi retains control of `/compact`, native context display, session export, and transcript persistence.

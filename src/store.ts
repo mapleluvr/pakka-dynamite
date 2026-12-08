@@ -76,6 +76,8 @@ export type BlockRecord = {
 	text: string;
 	runId: string;
 	verified: boolean;
+	/** Agent replacement identity; runId names the operation when no inference was made. */
+	change?: { id: string; digest: string; residualEntryIds: string[]; reason?: string };
 	/** Source-linked P2/P3/P4; persisted atomically with P1 and its run. */
 	artifacts?: CompactionArtifacts;
 	/** SHA-256 of effective target/context messages for later application. */
@@ -101,11 +103,12 @@ export type ReduceRecord = {
 	targets: ReduceTargetRecord[];
 	/** Who queued it; `apply` records are written by the engine itself. */
 	source?: "user" | "model";
+	reason?: string;
 	trigger?: string;
 	releasedTokens?: number;
 };
 
-export type TriggerCause = "occupancy" | "reduce-threshold" | "flush";
+export type TriggerCause = "occupancy" | "reduce-threshold" | "flush" | "force";
 
 export type CursorRecord = {
 	type: "cursor";
@@ -139,6 +142,8 @@ export type StoreState = {
 	applied: ReduceTargetRecord[];
 	/** Blocks a trigger has committed; the projection substitutes these. */
 	committedBlockIds: Set<number>;
+	/** Retired request representations remain available as artifacts. */
+	retiredBlockIds: Set<number>;
 	cursor?: CursorRecord;
 	/** Records skipped because their anchor is not on the current path. */
 	offPath: number;
@@ -356,6 +361,7 @@ function parseBlock(raw: Record<string, unknown>): BlockRecord | undefined {
 		text,
 		runId,
 		verified: raw.verified === true,
+		...(raw.change !== undefined ? { change: structuredClone(raw.change) as BlockRecord["change"] } : {}),
 		...(raw.artifacts !== undefined ? { artifacts: decodeArtifacts(raw.artifacts, [...originals, ...(asStringArray(raw.contextEntryIds) ?? [])]) } : {}),
 		...(raw.sourceFingerprint !== undefined ? { sourceFingerprint: asString(raw.sourceFingerprint) } : {}),
 		...(raw.sourceContentVersions !== undefined ? { sourceContentVersions: asStringArray(raw.sourceContentVersions) } : {}),
@@ -388,6 +394,7 @@ function parseReduce(raw: Record<string, unknown>): ReduceRecord | undefined {
 	};
 	if (raw.source === "user" || raw.source === "model")
 		record.source = raw.source;
+	if (typeof raw.reason === "string") record.reason = raw.reason;
 	const trigger = asString(raw.trigger);
 	if (trigger) record.trigger = trigger;
 	const releasedTokens = asNumber(raw.releasedTokens);
@@ -425,7 +432,7 @@ function parseCursor(raw: Record<string, unknown>): CursorRecord | undefined {
 		if (
 			cause === "occupancy" ||
 			cause === "reduce-threshold" ||
-			cause === "flush"
+			cause === "flush" || cause === "force"
 		) {
 			const applied = Array.isArray(trigger.appliedBlockIds)
 				? trigger.appliedBlockIds.filter(
@@ -485,6 +492,10 @@ function validRecordFields(raw: Record<string, unknown>): boolean {
 		return raw.schemaVersion === STORE_SCHEMA_VERSION && typeof raw.cwd === "string" && string(raw.sessionFile) && !!plugin && string(plugin.name) && string(plugin.version) && optional("parentSession", string);
 	}
 	if (raw.atHostEntryId !== null && !string(raw.atHostEntryId)) return false;
+	if (raw.type === "block" && raw.change !== undefined) {
+		const change = fields(raw.change);
+		if (!change || !string(change.id) || !string(change.digest) || !strings(change.residualEntryIds) || (change.reason !== undefined && typeof change.reason !== "string")) return false;
+	}
 	if (raw.type === "block") return blockId(raw.blockId) && strings(raw.originalBlockIds) && (raw.originalBlockIds as string[]).length > 0 && string(raw.runId) && typeof raw.text === "string" && typeof raw.verified === "boolean" &&
 		["sourceFingerprint", "contextFingerprint"].every((key) => optional(key, string)) &&
 		["contextEntryIds", "sourceContentVersions", "contextContentVersions"].every((key) => optional(key, strings)) &&
@@ -503,11 +514,11 @@ function validRecordFields(raw: Record<string, unknown>): boolean {
 	if (raw.type === "reduce") return Array.isArray(raw.targets) && raw.targets.length > 0 && raw.targets.every((value) => {
 		const target = fields(value);
 		return !!target && (target.kind === "message" ? string(target.entryId) : target.kind === "block" && blockId(target.blockId));
-	}) && (raw.source === undefined || raw.source === "user" || raw.source === "model") && optional("trigger", string) && optional("releasedTokens", number);
+	}) && (raw.source === undefined || raw.source === "user" || raw.source === "model") && optional("reason", (value) => typeof value === "string") && optional("trigger", string) && optional("releasedTokens", number);
 	if (raw.type === "cursor") {
 		const tail = fields(raw.protectedTail), trigger = fields(raw.lastTrigger);
 		return integer(raw.compressedThroughStep ?? raw.compressedThroughTurn) && !!tail && integer(tail.steps ?? tail.turns) && number(tail.tokens) &&
-			(raw.lastTrigger === undefined || (!!trigger && ["flush", "occupancy", "reduce-threshold"].includes(trigger.cause as string) && number(trigger.tokensBefore) && Array.isArray(trigger.appliedBlockIds) && trigger.appliedBlockIds.every(blockId)));
+			(raw.lastTrigger === undefined || (!!trigger && ["flush", "occupancy", "reduce-threshold", "force"].includes(trigger.cause as string) && number(trigger.tokensBefore) && Array.isArray(trigger.appliedBlockIds) && trigger.appliedBlockIds.every(blockId)));
 	}
 	return false;
 }
@@ -559,6 +570,7 @@ export function foldRecords(
 		pending: [],
 		applied: [],
 		committedBlockIds: new Set(),
+		retiredBlockIds: new Set(),
 		offPath: 0,
 	};
 
@@ -598,8 +610,19 @@ export function foldRecords(
 		}
 		if (record.type === "cursor") {
 			state.cursor = record;
-			for (const blockId of record.lastTrigger?.appliedBlockIds ?? [])
-				state.committedBlockIds.add(blockId);
+			for (const blockId of record.lastTrigger?.appliedBlockIds ?? []) {
+				const block = state.blocks.get(blockId);
+				if (block?.change) {
+					const ids = new Set(block.originalBlockIds);
+					for (const prior of state.blocks.values()) {
+						if (prior.blockId !== blockId && prior.originalBlockIds.some(id => ids.has(id))) {
+							state.retiredBlockIds.add(prior.blockId);
+							state.committedBlockIds.delete(prior.blockId);
+						}
+					}
+				}
+				if (!state.retiredBlockIds.has(blockId)) state.committedBlockIds.add(blockId);
+			}
 		}
 	}
 

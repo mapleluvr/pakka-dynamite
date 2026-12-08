@@ -191,7 +191,7 @@ export function committedBlocks(snapshot: Snapshot): BlockRecord[] {
 	const blocks: BlockRecord[] = [];
 	for (const blockId of snapshot.state.committedBlockIds) {
 		const block = snapshot.state.blocks.get(blockId);
-		if (!block) continue;
+		if (!block || snapshot.state.retiredBlockIds.has(blockId)) continue;
 		const readiness = blockReadiness(
 			projectionBlocks([block])[0],
 			snapshot.visibleIds,
@@ -280,7 +280,12 @@ export function candidates(snapshot: Snapshot): BlockRecord[] {
 	const all = sourceOrderedBlocks([...snapshot.state.blocks.values()], snapshot.visible);
 	const result: BlockRecord[] = [];
 	for (const block of all) {
-		if (snapshot.state.committedBlockIds.has(block.blockId)) continue;
+		if (snapshot.state.committedBlockIds.has(block.blockId) || snapshot.state.retiredBlockIds.has(block.blockId)) continue;
+		// Late background candidates cannot reclaim an Agent-owned source range.
+		if (!block.change && [...snapshot.state.committedBlockIds].some(id => {
+			const active = snapshot.state.blocks.get(id);
+			return active?.change && active.originalBlockIds.some(source => block.originalBlockIds.includes(source));
+		})) continue;
 		const readiness = blockReadiness(
 			block,
 			snapshot.visibleIds,

@@ -1,0 +1,33 @@
+{
+  "schema": "pakka-dynamite.pairing.v1",
+  "status": "development-webui-plugin",
+  "host": {
+    "package": "@pakka/agent",
+    "version": "0.7.0",
+    "sourceBase": "88f12e10ffa3589a086c7471c84e866776c79ce5",
+    "sourceRecord": "docs/verification/WEBUI.md",
+    "tarballSha256": "8c11a2f0846094f5f16f5baf840bae48ea663f02417bf0471224e8670957a79f",
+    "durableVersion": "1.7.0-pakka.1"
+  },
+  "strategy": {
+    "package": "@pakka/dynamite",
+    "version": "0.5.0",
+    "sourceBase": "1d4d27c37fee3f11b9451368ef4fd2a1ff86f913",
+    "sourceRecord": "docs/verification/WEBUI.md"
+  },
+  "installedTests": 0,
+  "requiredSuites": [
+    "durable.test.mjs",
+    "durable-artifacts.test.mjs",
+    "durable-managed.test.mjs",
+    "durable-inference-boundary.test.mjs",
+    "durable-compresser-session.test.mjs",
+    "durable-persistence.test.mjs",
+    "durable-work.test.mjs",
+    "durable-retry.test.mjs",
+    "durable-native-recovery.test.mjs",
+    "pakka.test.mjs",
+    "pakka-boundaries.test.mjs",
+    "pakka-review.test.mjs"
+  ]
+}

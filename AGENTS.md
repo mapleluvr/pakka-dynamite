@@ -2,10 +2,12 @@
 
 Begin or resume from docs/OVERVIEW.md, relevant docs/state declarations and ignored docs/.temp/active-plan.md when present. State owns current expectations; docs/changes owns formation records and maps the host OpenSpec artifacts; fixed evidence belongs in docs/verification. Preserve the historical compatibility records when adopting a new artifact pair.
 
-Private migration from mapleluvr/pi-dynamite 49b09fc1528b451c060983b1d456ea3dc9faee7b. See docs/PAKKA-MIGRATION.md for the current delivery contract. Old Pi-native entry and documentation are migration inputs, not authority to bypass Pakka.
+For current Agent-facing behavior check the four native tool declarations, `src/product.ts` facet instructions, `skills/dynamite-memory/SKILL.md` and `docs/CONTEXT-WORKBENCH.md` together. WebUI copy belongs to the optional plugin; distinguish shipped defaults from retrieval experiments and future task-policy comparisons.
 
-- Keep the repository and npm package private. Only the parent may push to the verified private origin. No public uploads, npm publication, user credentials or paid model tests.
-- Preserve mature window/reduce/projection/protocol algorithms. Add failing behavioral regressions before changing behavior, then verify real public Pi 1.0.3 with local deterministic HTTP for integration.
+The original migration source and constraints are recorded in docs/PAKKA-MIGRATION.md. Current delivery follows docs/state, package.json, integrations/pakka/pairing.json and the lockfile. Preserve historical Pi inputs in their original scope.
+
+- The operator authorized making this GitHub repository public after the 2026-12-01 domain extraction and validation. Keep the npm package private; npm publication requires a separate instruction. Only the parent may push to the verified origin. Keep credentials, raw verification evidence and evidence bundles local; do not use user credentials or paid models in automatic tests.
+- Preserve mature window/reduce/projection/protocol algorithms. Add failing behavioral regressions before changing behavior, then verify the manifest/pairing-selected public host with local deterministic HTTP for integration.
 - Default production integration receives Pakka ports, never mutable Pi/session/registry objects or credentials. No default Pi extension registration or discovery.
 - Do not use TypeScript private as a runtime confinement guarantee; use closures or JavaScript # fields where confinement matters.
 - Protect native tool IDs/names/arguments and system/loadout boundaries. Retain raw history; normal Dynamite work is request projection plus sidecar records, not host commitCut.

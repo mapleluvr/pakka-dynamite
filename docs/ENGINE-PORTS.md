@@ -1,6 +1,6 @@
 # Engine Port Handoff
 
-`@pakka/dynamite` is a headless async strategy engine, not an installed Pakka product. The integrator adapts a reviewed `@pakka/agent` binding to these structural ports. The package root acquires no files, credentials or mutable Pi objects and registers no extension. All exact declarations are exported from the package root and defined in `src/ports.ts`.
+This guide covers `DynamiteRuntime`, the headless engine behind the [context workbench](CONTEXT-WORKBENCH.md). A custom integrator adapts a reviewed `@pakka/agent` binding to these structural ports. Most consumers can use the shipped `createDynamite(binding, options)` adapter or the optional `@pakka/dynamite/webui` product assembly. Root import registers no Pi extension. See `src/ports.ts` for the engine’s frame, job and projection declarations.
 
 ## Operations And Ports
 
@@ -48,13 +48,13 @@ const hostPlan = {
 	patches: contentOnlyPatchesFromSameFrame(result.entryPatches),
 	replacements: result.summaryRanges.map((range) => ({
 		sourceEntryIds: range.sourceEntryIds,
-		summary: range.text, // undefined maps to the host's explicit omission variant
+		summary: range.text ?? null, // explicit omission on the pinned host
 		jobScope: hostJobFor(range.job).scope,
 	})),
 };
 ```
 
-The mapping functions above belong to the integrator, not this package. Keep an identity map/closure from the engine's `CompressionJob` wrapper to the actual host job, preserving `jobScope` identity. The engine also exposes exact `scope` metadata for validation/audit; it is data, not a capability. Host validation remains authoritative for ID/order, boundaries, native tool protocol, owner lease and basis/job revalidation after every await. Do not implement a second permission kernel in the adapter.
+The pseudocode shows engine summary ranges. The shipped adapter also replaces eligible completed `ctx_compress` interactions as a whole after adoption to omit duplicate replacement text. Live call/result pairs and the stored original are preserved. Direct submissions need no inference attempt; the adapter still checks authority for applying the range. Keep an identity map/closure from the engine's `CompressionJob` wrapper to the actual host job, preserving `jobScope` identity. The engine also exposes exact `scope` metadata for validation/audit; it is data, not a capability. Host validation remains authoritative for ID/order, boundaries, native tool protocol, owner lease and basis/job revalidation after every await. Do not implement a second permission kernel in the adapter.
 
 `onContext()` is an async message-level compatibility surface used by the migrated behavioral checklist. It checks source provenance and job authority but returns no host projection basis. Use `projection()` for governed installation, never directly install `onContext()` into a Pi slot.
 
@@ -101,6 +101,6 @@ npm run example:pakka
 
 `bootstrap:host` builds and stages the unpublished `@pakka/agent` tarball under ignored `artifacts/dependencies/`; use the explicit host argument even when the package-lock already names that path. If the host bytes change, refresh the lockfile with the named DEV dependency command documented in the root README, then run `npm ci`. A lock integrity mismatch is an installation failure, not something to bypass.
 
-The source checks exercise the engine and adapter in this checkout. `smoke:package` is the shipped integration gate: it builds/packs Dynamite and consumes the SHA-256-pinned, audited host tarball prepared by `bootstrap:host`, installs both into an isolated external consumer with no workspace links, compiles public declarations, runs the deterministic example and complete local HTTP Dynamite matrix including Durable multi-Conversation and review regressions, plus the installed host's independent smoke. Current host regression belongs to [the Conversation-isolated record](verification/COMPRESSOR-CONVERSATION-ISOLATION.md), separately from historical M6 acceptance. The trial production cohort is Pi AI/Chord/Telemetry `1.4.0`, bundled Durable `1.4.0-pakka.1` and its required pi-codemode `1.4.0` dependency. The coding-agent oracle, agent-core, TUI and MCP must be absent; package presence does not grant additional model tools. Preserve its requests and SQLite/WAL/storage-descriptor evidence from the isolated consumer; query committed records through public Storage using a consistent snapshot. Do not use shared symlinked dependencies or a migration-worktree path in a package.
+The source checks exercise the engine and adapter in this checkout. `smoke:package` is the shipped integration gate: it builds/packs Dynamite and consumes the SHA-256-pinned, audited host tarball prepared by `bootstrap:host`, installs both into an isolated external consumer with no workspace links, compiles public declarations, runs the deterministic example and complete local HTTP Dynamite matrix including Durable multi-Conversation and review regressions, plus the installed host's independent smoke. Use the [current pairing](../integrations/pakka/pairing.json) and [workbench verification](verification/context-workbench-2026-12-08.md) for the selected host. The earlier Conversation-isolated trial used Pi AI/Chord/Telemetry `1.4.0`, bundled Durable `1.4.0-pakka.1` and pi-codemode `1.4.0`; its counts belong to that cohort. The coding-agent oracle, agent-core, TUI and MCP must be absent; package presence does not grant additional model tools. Preserve its requests and SQLite/WAL/storage-descriptor evidence from the isolated consumer; query committed records through public Storage using a consistent snapshot. Do not use shared symlinked dependencies or a migration-worktree path in a package.
 
 The lower-level `DynamiteRuntime` example remains useful for port-only consumers, but it is not a substitute for the explicit two-package smoke. Any older handoff text that calls verification "component-only" describes the pre-integration state and is historical.
