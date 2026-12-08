@@ -1,163 +1,70 @@
 # Pakka Dynamite
 
-The [context workbench guide](docs/CONTEXT-WORKBENCH.md) covers source search/expand, direct and delegated compression, configurable application policy, optional Sidekicks and public Compiler composition. The package includes an explicitly loaded [memory skill](skills/dynamite-memory/SKILL.md).
+Dynamite is a context workbench for a Pakka Conversation. An Agent can find an earlier exchange, read its source, and decide what to keep in the next model request. Reductions and replacements change the request projection; the host retains the original conversation. Dynamite also provides a separately editable History Book. Project files stay with the project that owns them.
 
-`@pakka/dynamite` provides a headless context strategy for the governed Pakka Durable host. The [package manifest](package.json) declares its version and public peer contract. Current work and adopted expectations start at [docs/OVERVIEW.md](docs/OVERVIEW.md). It numbers effective history, queues reductions, and substitutes completed summaries in outgoing requests. Canonical session entries remain unchanged. No Pi extension registration or discovery runs from the package root.
+| What you want to do | Start here |
+| --- | --- |
+| Change a Conversation’s compression settings | In a product with Dynamite installed, open **⋯ → 上下文与压缩** or `/dynamite`. The [settings guide](docs/CONTEXT-WORKBENCH.md#conversation-设置) explains when changes take effect. |
+| Resume a task or free context for the next step | Use `ctx_search` / `ctx_expand` to recover evidence, then `ctx_reduce` or `ctx_compress` for material that can leave the request. The [memory skill](skills/dynamite-memory/SKILL.md) is optional and loaded explicitly. |
+| Use the headless service or supply a Compiler | See the bootstrap below and the [service and Compiler guide](docs/CONTEXT-WORKBENCH.md). |
+| Browse or edit history | Connect a [History Book client or `history_*` tools](docs/HISTORY-BOOK.md). Book access works independently of Memo and of automatic history production. |
 
-## Install From Private Tarballs
+## Install and bind
 
-Install **both** locally built packages in your application:
+Install matching **private tarballs** into your application. The [manifest](package.json) pins the required Agent peer and lists the optional UI peers; [pairing.json](integrations/pakka/pairing.json) identifies the audited host bytes. A matching version number alone does not identify a tested archive.
 
 ```sh
 npm install --ignore-scripts /path/to/pakka-agent-0.7.0.tgz /path/to/pakka-dynamite-0.5.0.tgz
-
 ```
 
-The host is an exact peer, not a bundled mutable session or duplicated declaration contract. Bootstrap retains endpoints, credentials, model policies and `Host`; Dynamite receives only a principal-bound `StrategyBinding`. The same service can bind a managed Conversation Host. Install one service per Conversation, never share a binding between members. See [Durable compatibility and acceptance](docs/DURABLE-COMPATIBILITY.md).
+For a single headless Conversation, register its tools when creating the host. Bootstrap supplies trusted host configuration and retains the host, model catalog and credentials. Give only the principal-bound strategy binding to Dynamite:
 
 ```ts
-import {
-  createDynamite,
-  createDynamiteTools,
-  DEFAULT_STRATEGY_ID,
-} from "@pakka/dynamite";
 import { createHost } from "@pakka/agent";
+import { createDynamite, createDynamiteTools, DEFAULT_STRATEGY_ID, type DynamiteService } from "@pakka/dynamite";
 
-let service;
-// Supply trusted cwd/dataDir/endpoint/model/apiKey and optional finite inference
-// models/policies at your composition root, never to the strategy.
-const host = await createHost({
-  ...trustedHostOptions,
-  tools: createDynamiteTools(() => service),
-});
-const owner = host.connect("dynamite", [
-  "real_context.write",
-  "context_artifacts.write",
-  "model.infer",
-]);
-owner.activateStrategy({
-  id: DEFAULT_STRATEGY_ID,
-  hooks: ["real_context.write", "context_artifacts.write"],
-});
-service = createDynamite(owner.bindStrategy(DEFAULT_STRATEGY_ID));
-await service.reduce("#1,#3-5"); // queue only; protected/newest entries wait
-await service.flush(); // apply countable items and ready candidates
-console.log(await service.info());
-service.dispose();
-await host.dispose();
+let service: DynamiteService | undefined;
+const host = await createHost({ ...trustedHostOptions, tools: createDynamiteTools(() => service) });
+try {
+  const owner = host.connect("dynamite", ["real_context.write", "context_artifacts.write", "model.infer"]);
+  owner.activateStrategy({ id: DEFAULT_STRATEGY_ID, hooks: ["real_context.write", "context_artifacts.write"] });
+  service = createDynamite(owner.bindStrategy(DEFAULT_STRATEGY_ID));
+  // After the Conversation has history:
+  const page = service.search({ query: "failed to reopen", mode: "exact", kinds: ["raw"] });
+  const hit = page.hits[0];
+  if (hit) console.log(service.expand({ id: hit.id, version: hit.version, offset: hit.offset }).text);
+} finally {
+  service?.dispose();
+  await host.dispose();
+}
 ```
 
-See [`examples/local-pakka.mjs`](examples/local-pakka.mjs) for a runnable localhost-only bootstrap with no user credentials. `createDynamiteTool` produces the native `ctx_reduce` definition; its callback requires the host-issued invocation scope. Operator calls and model tools share the algorithm but not refreshable authority.
+Use one service per Conversation; a multi-Conversation tool resolver must use the original host-issued invocation scope. `createDynamiteTool` (singular) registers only `ctx_reduce`, as in the [loopback example](examples/local-pakka.mjs). For Pocket, install the matching optional peers and pass `assembleProduct(product, options)` from `@pakka/dynamite/webui` to `startPocket`; the product needs `runtime.models`. This installs the settings page, scoped tool facet (profile `default` unless `options.profiles` is set), and passive hint source. Headless use needs no WebUI install or Pi extension discovery.
 
-## Service And Configuration
+## Generation, application and history
 
-`reduce(tags | targets)`, `flush()`, `status()`, `info()` and `recover()` are async. `config()` returns a detached normalized configuration. `configure(patch)` changes in-memory operator state and cancels the old batch. `cancelCompression()` cancels work; `dispose()` removes this installation's projector and subscription. Configuration is explicit and not written to arbitrary filesystem paths.
+- **Make a change without a second model.** Submit a contiguous range and `replacementText` to `ctx_compress`, or queue dispensable material with `ctx_reduce`. A submitted replacement has an operation ID: pass that ID alone to check its receipt. Protected content can remain queued after a trigger.
+- **Generate candidates.** Background generation (`autoCompress`) defaults to off. To enable it, select an allowlisted `compressionModel` at bootstrap or in Conversation settings. Text format generates a P1 summary. Tool format validates a structured submission containing P1, local graphs (P2), annotations (P3) and clues (P4). P2–P4 are available for analysis and retrieval; generation does not establish the truth of a claim. See the [artifact contract](docs/state/artifacts.md).
+- **Apply candidates.** At an ordinary trigger or explicit flush, `automatic` (default) admits eligible queued changes and ready background P1s. `agent` applies queued active changes and reductions only. Optional Force-Compact can try one round of ready candidates at its configured limit. Sidekick reminders and Force-Compact are off by default. Neither enabling background generation nor receiving a reminder guarantees adoption.
+- **Run finite inference.** `ctx_compress` with `instructions` delegates to the configured model instead of supplying replacement text. Direct host integration defaults to text format; fresh product-plugin configurations use tool format unless bootstrap overrides it. A native Compresser Session requires explicit tolerances, tool format, one allowlisted model and a finite per-job budget. Bootstrap owns and closes that Session after participating services stop. [Engine ports](docs/ENGINE-PORTS.md) and [persistence](docs/state/persistence.md) cover retries, leases, recovery and unknown effects.
+- **Maintain a Book.** An explicitly enabled Historian consumes verified structured bundles and proposes versioned edits. Stopping automatic history production preserves the published Book. Actual source reads check the target’s current authority and version. Use the [Book guide](docs/HISTORY-BOOK.md) for installation and recovery.
 
-Automatic compression is **false by default**. To opt in, configure `autoCompress: true` and an allowlisted `compressionModel` key. `compress()` starts and awaits an opted-in batch; `waitForCompression()` waits for currently tracked background work. Completion of a batch is not proof that a summary was accepted: inspect `status()/info()` and the host binding's `audit()`. Candidates become active only after a trigger or `flush()`.
+Search currently ranks available raw and derived materials together by default. Use an original entry to verify what actually happened. Separate raw-first ranking with bounded derived navigation is a [measured recommendation](docs/CONTEXT-RETRIEVAL.md), not a shipped default. The fixed host still loads a complete frame before incremental indexing.
 
-Model references are host catalog keys (`summary`, or `host/summary`), not arbitrary provider endpoints. Ordered `compressionFallbackModels` and `compressionAttemptsPerModel` use the same fixed target and previous-context framing. Session-model fallback is explicit through `compressionFallbackToSessionModel` and requires an allowlisted definition. A positive `compressionMaxOutputTokens` is consumed by actual inference; zero means no extra caller cap, never unlimited host budget.
+## Develop and verify from source
 
-Source/content-version edits, navigation ABA, generation/lease changes, shutdown and storage uncertainty stop later attempts. Normal unrelated tail growth is allowed. Reload/newSession rebuilds current views; trusted reopen of a Pakka-created session re-adopts checked records under new leases. It never revives persisted operation tokens. A failed or unknown artifact append stays latched per strategy/session across configuration/cancellation; it is not permission to replay a model call. Missing usage and unpriced cost remain unknown.
-
-## Tool Calling Production
-
-Explicitly select `compressionFormat: "tool"` to generate P1 and source-linked P2/P3/P4 in one governed auxiliary request:
-
-```ts
-service.configure({
-  autoCompress: true,
-  compressionModel: "summary",
-  compressionFormat: "tool",
-});
-await service.compress();
-const artifacts = await service.artifacts();
-```
-
-The `submit_compaction` declaration requires a summary, local graphs with annotations, recognition clues and unresolved information. The host binds the fixed source scope and exact inference receipt; the strategy checks graph links, source references, field bounds and total bytes before persisting the run/block together. `artifacts()` returns frozen current-branch records with original source/context fingerprints and versions, plus `sourceStatus: "current" | "stale"`; it performs no inference. Only P1 enters the next main request on trigger/flush. Reduce can remove that P1 while its sidecars remain queryable.
-
-The default `compressionFormat: "text"` retains text-only generation. A Tool Calling submission demonstrates mechanical production, provenance and persistence; it does not prove semantic summary quality or graph causality. The opt-in Historian can propose evidence-linked Book changes; free-form semantic quality and causal correctness remain separate evaluation questions. Exact fields and limits are in [the artifact contract](docs/state/artifacts.md).
-
-## Independent History Book And Opt-in Historian
-
-Dynamite owns the History Book read/edit service and ordinary Agent tools. Book roots, immutable entity/provenance indexes, old revisions, annotations and receipts stay in the source business SQLite. It works without Memo or a running Historian. Run `npm run example:history` for a local passive edit/reopen example.
-
-`createHistorian` explicitly consumes committed structured P2/P3/P4 bundles through the paged artifact feed. It uses a separate host-owned `createHistorianSession`, one finite native Conversation per merge, and original-result reconciliation. Agent edits win version conflicts; an unknown result is never replaced by a fresh submission. A fixed source provider exposes Book and original entry ranges to optional Memo/Patchouli consumers. See [History Book usage and resource contracts](docs/HISTORY-BOOK.md).
-
-## Native Compresser Trial
-
-The native driver is an explicit alternative to primitive single-call attempts. Bootstrap owns one long-lived container and may share it across external Hosts:
-
-```ts
-import { createCompresserSession, createHost } from "@pakka/agent";
-
-const compresser = await createCompresserSession({
-  storageDir: "/absolute/path/to/compresser",
-  toolCallingTolerance: 3,
-  unresolvedErrorTolerance: 4,
-});
-const host = await createHost({
-  ...trustedHostOptions,
-  inference: { ...trustedHostOptions.inference, compresserSession: compresser },
-});
-const owner = host.connect("dynamite", [
-  "real_context.write",
-  "context_artifacts.write",
-  "model.infer",
-]);
-owner.activateStrategy({
-  id: DEFAULT_STRATEGY_ID,
-  hooks: ["real_context.write", "context_artifacts.write"],
-});
-const binding = owner.bindStrategy(DEFAULT_STRATEGY_ID);
-const service = createDynamite(binding, {
-  config: {
-    autoCompress: true,
-    compressionModel: "summary",
-    compressionFormat: "tool",
-  },
-  compressionSession: { maxCalls: 8 },
-});
-// After the business history contains an eligible compression window:
-await service.compress();
-console.log(await compresser.snapshot());
-service.dispose();
-await host.dispose();
-await compresser.close(); // Bootstrap closes only after all participating Hosts/services.
-```
-
-Tolerances are required, not defaults; 3/4 are example inputs. Host model/policy allowlists and per-job/Session budgets also cap every request. Each source job gets its own internal Conversation; the same external Conversation can trigger several. There is no container Conversation-count setting. Native corrections retain prior drafts and failed tool results and require complete replacement submissions. Each Compressor Conversation independently owns both cumulative counters and its seal/last error; reaching a tolerance leaves other jobs and their returned candidates usable. Independent native windows generate concurrently; only atomic artifact adoption and block-ID allocation are serialized. Local P2/P3 outputs feed a separate asynchronous merge mechanism, not shared compressor history.
-
-This mode requires tool format and one fixed allowlisted model; legacy fallback configuration is rejected. A native job bypasses the primitive retry/fallback chain; re-admitting the same source job retains its Conversation and seal. Every continuation is independently audited against its external source; successful artifact adoption remains separate. Incomplete interrupted work is quarantined on trusted reopen, not automatically replayed. A stale writer claim requires the trusted host `recoverStorageWriter({ storageDir, expectedClaim: { pid, nonce } })` command first. Planned work, sealed results and confirmed retry positions are persisted in SQLite; recreate the service with its saved configuration and call `await service.recover()` under fresh authority. Unknown model effects retain their original reservation and are not replayed. See [persistence state](docs/state/persistence.md) and [the SQLite change](docs/changes/sqlite-persistence.md).
-
-New Session storage is `main.sqlite`, with an explicit backend/schema descriptor, product identity and WAL/FULL policy. Conversation policy retains schema v2 and independent cumulative counts. Current development creates fresh storage; format or identity mismatches are rejected before initialization.
-
-Read [Conversation isolation evidence and remaining scope](docs/verification/COMPRESSOR-CONVERSATION-ISOLATION.md) and [current state](docs/state/artifacts.md). The existing single-call/text path and default autoCompress=false remain available.
-
-## Development And Verification
-
-The exact Agent source, archive and Durable version are fixed in [pairing.json](integrations/pakka/pairing.json); package-lock pins the installation bytes. For a historical reproduction, use the revisions, environment and pair recorded by that verification, with `git -c core.autocrlf=false worktree add --detach <new-path> <commit>`. Previous pairs remain in [integrations/pakka](integrations/pakka/). Stage the unpublished host tarball from an explicit checkout with lane-local dependencies, or supply the matching archive:
+Use a lane-local checkout and dependencies. Stage the **private archives referenced by `devDependencies`** under their exact `artifacts/dependencies/` filenames. These include Agent, Client, MAS, Protocol, Server, WebUI and WebUI SDK; `bootstrap:host` verifies/stages the Agent archive only. Obtain the other matching archives from their trusted build or distribution. `npm ci` checks their integrity against the lockfile.
 
 ```sh
-npm run bootstrap:host -- /path/to/pakka-checkout
-# Or: npm run bootstrap:host -- /path/to/pakka-agent-0.7.0.tgz
-
+npm run bootstrap:host -- /path/to/pakka-agent-0.7.0.tgz
 npm ci --ignore-scripts --no-audit --no-fund
 npm test
 npm run typecheck
 npm run build
-npm run test:integration
-npm run smoke:package -- /path/to/pakka-checkout
 npm run example:pakka
+npm run smoke:package -- /path/to/pakka-checkout
 ```
 
-The bootstrap uses Pakka's audited `pack:agent` staging for a supplied checkout, or inspects a supplied audited tarball, then stages it under ignored `artifacts/dependencies/`. A direct workspace pack bypassing the guard is rejected because its Durable dependency is a build-only `file:` input. [The development pairing](integrations/pakka/pairing.json) pins this new host SHA; the historical `0.2.1 × 0.5.0` and `0.3.0 × 0.5.1` pairs are retained unchanged in [0.2.1-pairing.json](integrations/pakka/0.2.1-pairing.json) and [0.3.0-pairing.json](integrations/pakka/0.3.0-pairing.json); the earlier aggregate-policy trial remains in [0.4.0-pairing.json](integrations/pakka/0.4.0-pairing.json), and the original 0.5.0 Conversation trial is fixed in [0.5.0-conversation-pairing.json](integrations/pakka/0.5.0-conversation-pairing.json). A new host archive must be explicitly rebased with evidence; a different archive is rejected before staged evidence is overwritten. `package-lock.json` independently pins those exact bytes. When intentionally accepting new host bytes, first rebase the pairing with new acceptance evidence while retaining the historical pair, then refresh with `npm install --package-lock-only --ignore-scripts --no-audit --no-fund --save-dev @pakka/agent@file:artifacts/dependencies/pakka-agent-0.7.0.tgz`, review the changed integrity, then run `npm ci`. Plain lock-only install may retain an old hash for the same file path; explicitly reinstalling the named DEV dependency reads the new bytes. A mismatch is an installation failure, not something to bypass. No migration-worktree path is committed.
+`bootstrap:host` also accepts an explicit Pakka checkout and uses its audited `pack:agent`. `smoke:package` needs a checkout containing the host’s recorded source baseline; it installs the pinned host archive and locally packed Dynamite outside the repository, checks declarations and exercises the integration matrix with a loopback provider. For an independent Book consumer, run `npm run smoke:history -- <agent.tgz> <dynamite.tgz>` using the two tarball paths from its `artifacts/package-smoke/summary.json`. Memo owns its downstream adaptation and separate consumer.
 
-The package smoke builds Dynamite and consumes the exact audited host tarball used by development (SHA-256 must match both pairing and staging provenance), installs both into a separate temporary consumer with its own dependencies, compiles real public declarations, and runs the complete local HTTP Dynamite integration matrix against installed compiled exports plus the host's independent cut/artifact/inference smoke. [The Conversation-isolated trial](docs/verification/COMPRESSOR-CONVERSATION-ISOLATION.md) records its historical cohort. The current production cohort comes from the selected Agent archive; [pairing.json](integrations/pakka/pairing.json) and the lockfile are its version authorities. The pi-coding-agent oracle, pi-agent-core, pi-tui and pi-mcp must be absent; the Compresser declares only its controlled submission tool. It preserves requests, SQLite/WAL, storage descriptors and writer evidence in ignored/temp artifacts; logical record assertions use public Storage and consistent backup rather than raw main-file bytes. Package artifacts, `node_modules` and dev tarballs are never bundled. Valid devDependency metadata remains in the manifest, but consumers need only the exact peer and its normal dependencies.
-
-For the installed Book path, take the two `tarballs[].path` entries in `artifacts/package-smoke/summary.json` from a successful package smoke and run `npm run smoke:history -- <agent.tgz> <dynamite.tgz>` here. It installs only these public packages outside the repository and checks production, reading, editing, annotations and original Session reopen without Memo. [pakka-memo](https://github.com/mapleluvr/pakka-memo) owns its Compresser → Historian → Book → Patchouli consumer in `consumer/history` and runs it from that repository with `npm run smoke:history -- --agent <agent.tgz> --dynamite <dynamite.tgz> --mas <mas.tgz>`. Keep archive hashes alongside tested revisions; shared package versions alone do not identify a pair. The previous combined-runner result remains tied to Pakka `624756f185d438a75371c4061e5e670b92cdfc31`.
-
-The pure injected engine remains available as `DynamiteRuntime`; [`docs/ENGINE-PORTS.md`](docs/ENGINE-PORTS.md) and `examples/headless.mjs` describe that lower-level contract. Historical Pi acquisition helpers are test-only, not an installation path.
-
-## Delivery Limits
-
-This is a headless compatibility artifact. The new Tool Calling library evidence is tracked in [its change record](docs/changes/tool-calling-artifacts.md). The historical 0.2.0 library baseline and the corrective 0.2.1 optional product seam each completed the selected adversarial protocol with OK with notes. The product review's missing-script source identity was corrected before delivery; a product-only positive budget-refusal observer remains an explicit evidence limit. Pakka's [historical acceptance](../pakka/docs/verification/DYNAMITE-PRODUCT-ACCEPTANCE.md) and [original pair](../pakka/docs/archive/integrations/dynamite/core-m6-pairing.json) own the bounded server@0.5.0 product decision; this library does not activate itself. It is not a new TUI/CLI/RPC product. [The library acceptance record](docs/DURABLE-LIBRARY-ACCEPTANCE.md) retains both opinions, the remaining classification dissent and gate evidence. It does not bulk-import legacy Pi/Kappa directories, perform semantic verification, add its own cross-Session delivery/recovery, support arbitrary Pi extensions/providers, or provide an OS sandbox. Core MAS persistence and fault boundaries remain those of the exact accepted host. Durable entries retain native kinds and `raw.model[]`; the adapter does not rewrite them to legacy records. Summary quality checks are structural. The host slice supports OpenAI-completions-compatible local providers. Abort is best effort and cannot undo sent calls or billing; local commit/readback and process-interruption evidence is not a power-loss or cross-resource atomicity guarantee. The operator authorized public GitHub source delivery after the 2026-12-01 domain extraction checks. npm packages remain private; npm publication is a separate operator decision.
+When changing host bytes, preserve the prior pairing, record the new acceptance evidence, then refresh the named file dependency with `npm install --package-lock-only --ignore-scripts --no-audit --no-fund --save-dev @pakka/agent@file:artifacts/dependencies/pakka-agent-0.7.0.tgz`, review the integrity change and use `npm ci`. Fixed verification records describe their original cohorts. [Overview](docs/OVERVIEW.md) links the current contracts; [Durable compatibility](docs/DURABLE-COMPATIBILITY.md) records earlier accepted boundaries. A source merge changes neither a downstream product pin nor npm publication status.
