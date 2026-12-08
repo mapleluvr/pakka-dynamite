@@ -10,6 +10,8 @@
  */
 
 import { type DynamiteConfig, normalizeConfig } from "./config.ts";
+import { estimateTokens } from "./tokenizer.ts";
+import { changeReceipt, resolveCompression, submissionDigest, type CompressionSubmission, type CompressionReceipt } from "./context-change.ts";
 import {
 	compressWindow,
 	contentFingerprint,
@@ -24,7 +26,8 @@ import {
 	selectAppliedBlocks,
 	type ProjectionOutcome,
 } from "./projection.ts";
-import { type ContextUsageLike, evaluateTrigger, type QueueTarget, selectTriggerTargets } from "./queue.ts";
+import type { ContextCompilation } from "./context-compiler.ts";
+import { evaluateTrigger, type QueueTarget, selectTriggerTargets } from "./queue.ts";
 import {
 	activeCoverageBlocks,
 	appliedCommittedBlocks,
@@ -167,6 +170,7 @@ const COMPRESSION_TIMEOUT_MS = 5 * 60_000;
 
 export class DynamiteRuntime {
 	readonly #notifications = new Map<string, number>();
+	readonly #delegates = new Map<string, Promise<CompressionReceipt>>();
 	readonly #base: HostBase;
 	readonly #stop = new AbortController();
 	readonly #storageFaults = new Map<string, string>();
@@ -242,6 +246,8 @@ export class DynamiteRuntime {
 			}
 		}
 
+		const forced = await this.#forceRequest(view, current, config);
+		if (forced !== current) { current = forced; projected = this.#projectOnce(current, messages).messages; }
 		await this.#makeProjection(current);
 		if (startCompression) {
 			const trigger = startCompression(config, current);
@@ -274,7 +280,31 @@ export class DynamiteRuntime {
 			if (committed.changed)
 				snapshot = await this.#afterTrigger(view, config, snapshot, committed.artifactVersion!);
 		}
+		snapshot = await this.#forceRequest(view, snapshot, config);
 		return this.#makeProjection(snapshot);
+	}
+
+	#requestEstimate(snapshot: Snapshot): number {
+		const raw = snapshot.visible.flatMap(entry => entry.messages);
+		const estimate = estimateTokens(raw);
+		const projected = this.#projectOnce(snapshot, snapshot.alignmentEntries.flatMap(entry => entry.messages)).messages;
+		const calibration = snapshot.frame.requestTokens === undefined || estimate === 0 ? 1 : snapshot.frame.requestTokens / estimate;
+		// Billing includes system/loadout tokens absent from the material projection.
+		const billed = snapshot.frame.usage?.tokens ?? 0;
+		const overhead = snapshot.frame.requestTokens === undefined ? Math.max(0, billed - estimate) : 0;
+		return Math.ceil(estimateTokens(projected) * calibration + overhead);
+	}
+
+	async #forceRequest(view: HostView, snapshot: Snapshot, config: DynamiteConfig): Promise<Snapshot> {
+		const window = snapshot.frame.usage?.contextWindow, threshold = config.forceThresholdPercentage;
+		if (threshold === null) return snapshot;
+		if (!window) throw Error("Force-Compact: model context window is unavailable");
+		const over = (value: Snapshot) => this.#requestEstimate(value) >= window * threshold / 100;
+		if (!over(snapshot)) return snapshot;
+		const applied = await this.#commitTrigger(view, snapshot, "force", surveyFor(snapshot, committedBlocks(snapshot)));
+		if (applied.changed) snapshot = await this.#afterTrigger(view, config, snapshot, applied.artifactVersion!);
+		if (over(snapshot)) throw Error("Force-Compact: prepared request remains above its configured limit; no sufficient ready replacement. Reduce or compress eligible sources before retrying.");
+		return snapshot;
 	}
 
 	async #makeProjection(snapshot: Snapshot): Promise<ProjectionResult> {
@@ -394,6 +424,94 @@ export class DynamiteRuntime {
 		return summaryRanges;
 	}
 
+	async prepareCompilation(input: {id:string;tags:string}, view:HostView):Promise<ContextCompilation> {
+		input = structuredClone(input);
+		const snapshot=await this.#snapshot(view,this.config(view));
+		const preview=resolveCompression({...input,replacementText:'prepared source'},snapshot,this.#nextBlockId(snapshot),this.#now());
+		const messages=snapshot.visible.filter(e=>preview.originalBlockIds.includes(e.entryId)).flatMap(e=>e.messages);
+		return Object.freeze({source:structuredClone({operationId:input.id,sessionId:snapshot.identity.sessionId,entryIds:preview.originalBlockIds,contentVersions:preview.sourceContentVersions!,messages}),submit:async(replacementText:string)=>{
+			const current=await this.#snapshot(view,this.config(view));this.#checkLifecycle(snapshot,current);
+			const ids=preview.originalBlockIds,versions=new Map(current.visible.map(e=>[e.entryId,e.contentVersion]));
+			if(ids.some((id,i)=>versions.get(id)!==preview.sourceContentVersions![i]))throw Error('Compiler source version changed');
+			const retry=[...current.state.blocks.values()].find(b=>b.change?.id===input.id);
+			const submitted={...input,replacementText};
+			if(retry){if(retry.change!.digest!==submissionDigest(submitted))throw Error('Compression identity reused');return changeReceipt(retry,current);}
+			const block=resolveCompression(submitted,current,this.#nextBlockId(current),this.#now());
+			if(JSON.stringify(block.originalBlockIds)!==JSON.stringify(ids))throw Error('Compiler source range changed');
+			await this.#write(current,[block]);await view.readFrame();return changeReceipt(block,current);
+		}});
+	}
+
+	/** Persist a source-bound Agent replacement; ordinary triggers adopt it later. */
+	async submitCompression(input: CompressionSubmission, view: HostView): Promise<CompressionReceipt> {
+		const digest = submissionDigest(input);
+		const snapshot = await this.#snapshot(view, this.config(view));
+		const previous = [...snapshot.state.blocks.values()].find(block => block.change?.id === input.id);
+		if (previous) {
+			if (previous.change!.digest !== digest) throw Error("Compression identity reused for different content");
+			return changeReceipt(previous, snapshot);
+		}
+		const block = resolveCompression(input, snapshot, this.#nextBlockId(snapshot), this.#now());
+		await this.#write(snapshot, [block]);
+		return changeReceipt(block, snapshot);
+	}
+
+	async delegateCompression(input: { id: string; tags: string; instructions: string }, view: HostView, trigger: CompressionTrigger): Promise<CompressionReceipt> {
+		const submitted = { id: input.id, tags: input.tags, replacementText: input.instructions };
+		const digest = submissionDigest(submitted);
+		const snapshot = await this.#snapshot(view, this.config(view));
+		const prior = [...snapshot.state.blocks.values()].find(block => block.change?.id === input.id);
+		if (prior) {
+			if (prior.change!.digest !== digest) throw Error("Compression identity reused for different instructions");
+			return changeReceipt(prior, snapshot);
+		}
+		if (this.#delegates.has(input.id)) throw Error("Compression operation already running; inspect its receipt");
+		if (snapshot.state.runs.some(run => run.planId === input.id)) throw Error("Compression attempt already recorded; recover its original work");
+		if (this.#inFlight.has(snapshot.path)) throw Error("Compression batch already active; retry after it settles");
+		const pending = (async () => {
+			const block = resolveCompression(submitted, snapshot, this.#nextBlockId(snapshot), this.#now());
+			const parts = snapshot.visible.filter(entry => block.originalBlockIds.includes(entry.entryId));
+			const end = snapshot.visible.indexOf(parts.at(-1)!);
+			const models = [trigger.model, ...(trigger.fallbacks ?? []).map(item => item.model)];
+			const scope: CompressionScope = {
+				planId: input.id, inputBlockId: block.blockId, basis: snapshot.frame.basis, sessionId: snapshot.identity.sessionId,
+				change: block.change, instructions: input.instructions, targetEntryIds: block.originalBlockIds, contextEntryIds: [],
+				targetFingerprint: block.sourceFingerprint!, targetContentVersions: block.sourceContentVersions!, contextContentVersions: [],
+				targetMessages: parts.flatMap(entry => entry.messages), contextMessages: [], anchorEntryId: snapshot.visible[end + 1]?.entryId ?? "",
+				stepRange: { from: snapshot.stepByEntry.get(parts[0].entryId)!, to: snapshot.stepByEntry.get(parts.at(-1)!.entryId)! },
+				models, maxAttempts: models.length * (trigger.attemptsPerModel ?? this.config().compressionAttemptsPerModel),
+			};
+			const plan = this.#recoveryPlan(scope, snapshot);
+			if (!this.#isCompressionPlanUsable([plan], snapshot)) throw Error("Delegated target is protected or changed");
+			const job = await this.#base.ports.createJob(scope);
+			await this.startCompression(view, trigger, snapshot, [{ scope, job }]);
+			const completed = (await this.changes(view)).find(receipt => receipt.id === input.id);
+			if (!completed) throw Error("Compression has no accepted result; inspect or recover the original work");
+			return completed;
+		})();
+		this.#delegates.set(input.id, pending);
+		try { return await pending; } finally { this.#delegates.delete(input.id); }
+	}
+
+	async changes(view: HostView): Promise<CompressionReceipt[]> {
+		const snapshot = await this.#snapshot(view, this.config(view));
+		return [...snapshot.state.blocks.values()].filter(block => block.change).map(block => changeReceipt(block, snapshot));
+	}
+
+	#readyCandidates(snapshot: Snapshot, force = false): BlockRecord[] {
+		const candidates = candidateBlocks(snapshot);
+		const active: BlockRecord[] = [];
+		for (const block of candidates.filter(block => block.change).reverse()) {
+			if (!active.some(selected => selected.originalBlockIds.some(id => block.originalBlockIds.includes(id)))) active.push(block);
+		}
+		if (force || this.config().applicationMode === "automatic") {
+			for (const block of candidates.filter(block => !block.change)) {
+				if (!active.some(selected => selected.originalBlockIds.some(id => block.originalBlockIds.includes(id)))) active.push(block);
+			}
+		}
+		return active;
+	}
+
 	// ------------------------------------------------------------------- reduce
 
 	/** Queues reduce targets coming from `/ctx-reduce` or the model-side tool. */
@@ -401,6 +519,7 @@ export class DynamiteRuntime {
 		targets: readonly TagTarget[],
 		source: "user" | "model",
 		view: HostView,
+		reason?: string,
 	): Promise<QueueResult> {
 		const snapshot = await this.#snapshot(view, this.config(view));
 		const covered = coveredEntryIds(projectionBlocks(appliedCommittedBlocks(snapshot)));
@@ -447,6 +566,7 @@ export class DynamiteRuntime {
 				op: "queue",
 				targets: accepted.map((entry) => entry.target),
 				source,
+				...(reason !== undefined ? { reason: reason.slice(0, 2000) } : {}),
 			};
 			await this.#write(snapshot, [record]);
 		}
@@ -476,7 +596,7 @@ export class DynamiteRuntime {
 		let ownsSlot = false;
 		try {
 			const config = this.config(view);
-			if (!config.enabled || !config.autoCompress) return;
+			if (!config.enabled || (!config.autoCompress && !recovery?.some(work => work.scope.change))) return;
 
 			const current = snapshot ?? (await this.#snapshot(view, config));
 			storePath = current.path;
@@ -614,7 +734,7 @@ export class DynamiteRuntime {
 										thinkingLevel: config.compressionThinkingLevel,
 										infer: (request) => job.infer(request),
 									}),
-									instructions: config.compressionInstructions,
+									instructions: scope.instructions ?? config.compressionInstructions,
 									blockId: scope.inputBlockId ?? this.#nextBlockId(before),
 									stepRange,
 									maxTokens: config.compressionMaxOutputTokens || undefined,
@@ -646,7 +766,7 @@ export class DynamiteRuntime {
 											outcome = {
 												...outcome,
 												run: { ...outcome.run, blockId },
-												block: { ...outcome.block, blockId },
+												block: { ...outcome.block, blockId, ...(scope.change ? { change: scope.change } : {}) },
 											};
 											finalOutcome = outcome;
 										}
@@ -1021,7 +1141,7 @@ export class DynamiteRuntime {
 	async flush(view: HostView): Promise<FlushResult> {
 		const config = this.config(view);
 		const snapshot = await this.#snapshot(view, config);
-		const ready = candidateBlocks(snapshot);
+		const ready = this.#readyCandidates(snapshot);
 		const survey = surveyFor(snapshot, committedBlocks(snapshot));
 		const applicable = survey.items.filter((item) => item.countable).length;
 		if (ready.length === 0 && applicable === 0) {
@@ -1416,7 +1536,7 @@ export class DynamiteRuntime {
 		blockIds: number[];
 		artifactVersion?: string;
 	}> {
-		const ready = candidateBlocks(snapshot);
+		const ready = this.#readyCandidates(snapshot, cause === "force");
 		const reduceTargets = selectTriggerTargets(survey.items);
 		if (ready.length === 0 && reduceTargets.length === 0) {
 			return { changed: false, reducedTargets: [], blockIds: [] };

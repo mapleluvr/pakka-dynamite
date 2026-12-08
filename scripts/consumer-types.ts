@@ -3,6 +3,10 @@ import {
 	type DynamiteSettingsRequest,
 	createDynamite,
 	createDynamiteTool,
+	createDynamiteTools,
+	createContextIndex,
+	compileContext,
+	type ContextCompiler,
 	DynamiteRuntime,
 	type DynamiteOptions,
 	type DynamiteService,
@@ -58,6 +62,14 @@ export function install(binding: StrategyBinding, options: DynamiteOptions): Dyn
 	void service.waitForCompression();
 	void service.recover();
 	return service;
+}
+export async function contextWorkbench(service: DynamiteService, compiler: ContextCompiler) {
+  const tools = createDynamiteTools(() => service);
+  const page = service.search({ query: "identifier", mode: "exact" });
+  if (page.hits[0]) service.expand({ id:page.hits[0].id,version:page.hits[0].version });
+  const target = await service.prepareCompilation({ id: "external", tags: "#1-2" });
+  await compileContext(target, compiler, "Preserve exact identifiers");
+  return { tools, receipt: await service.changes(), factory: createContextIndex };
 }
 export function construct(base: HostBase): DynamiteRuntime {
 	return new DynamiteRuntime(base);

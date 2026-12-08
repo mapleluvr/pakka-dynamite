@@ -1,5 +1,7 @@
 # Pakka Dynamite
 
+The [context workbench guide](docs/CONTEXT-WORKBENCH.md) covers source search/expand, direct and delegated compression, configurable application policy, optional Sidekicks and public Compiler composition. The package includes an explicitly loaded [memory skill](skills/dynamite-memory/SKILL.md).
+
 `@pakka/dynamite` provides a headless context strategy for the governed Pakka Durable host. The [package manifest](package.json) declares its version and public peer contract. Current work and adopted expectations start at [docs/OVERVIEW.md](docs/OVERVIEW.md). It numbers effective history, queues reductions, and substitutes completed summaries in outgoing requests. Canonical session entries remain unchanged. No Pi extension registration or discovery runs from the package root.
 
 ## Install From Private Tarballs
@@ -16,7 +18,7 @@ The host is an exact peer, not a bundled mutable session or duplicated declarati
 ```ts
 import {
   createDynamite,
-  createDynamiteTool,
+  createDynamiteTools,
   DEFAULT_STRATEGY_ID,
 } from "@pakka/dynamite";
 import { createHost } from "@pakka/agent";
@@ -26,7 +28,7 @@ let service;
 // models/policies at your composition root, never to the strategy.
 const host = await createHost({
   ...trustedHostOptions,
-  tools: [createDynamiteTool(() => service)],
+  tools: createDynamiteTools(() => service),
 });
 const owner = host.connect("dynamite", [
   "real_context.write",

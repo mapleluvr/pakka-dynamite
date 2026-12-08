@@ -1,6 +1,6 @@
 {
   "schema": "pakka-dynamite.pairing.v1",
-  "status": "development-webui-plugin",
+  "status": "development-context-workbench",
   "host": {
     "package": "@pakka/agent",
     "version": "0.7.0",
@@ -12,10 +12,10 @@
   "strategy": {
     "package": "@pakka/dynamite",
     "version": "0.5.0",
-    "sourceBase": "1d4d27c37fee3f11b9451368ef4fd2a1ff86f913",
-    "sourceRecord": "docs/verification/WEBUI.md"
+    "sourceBase": "257a8da2569a7b334ce3c38c0701e9091d4085be",
+    "sourceRecord": "docs/verification/context-workbench-2026-12-08.md"
   },
-  "installedTests": 0,
+  "installedTests": 78,
   "requiredSuites": [
     "durable.test.mjs",
     "durable-artifacts.test.mjs",
@@ -28,6 +28,7 @@
     "durable-native-recovery.test.mjs",
     "pakka.test.mjs",
     "pakka-boundaries.test.mjs",
-    "pakka-review.test.mjs"
+    "pakka-review.test.mjs",
+    "pakka-context.test.mjs"
   ]
 }

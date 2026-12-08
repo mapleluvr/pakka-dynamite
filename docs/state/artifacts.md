@@ -16,6 +16,10 @@ Bootstrap creates and shares the adapter-owned frozen container facade via infer
 
 Request projection preserves native call IDs, names, arguments and the visible call/result associations across source entries. A compaction block covers every visible entry in each association together or stays pending as `incomplete-tool-pair`; an already absent counterpart stays absent. Source and protected-tail checks precede application, and raw compressor input remains available independently of reduction. This shared engine/host boundary is exercised by [projection](../../tests/projection.test.mjs), [window](../../tests/window.test.mjs) and [runtime](../../tests/runtime.test.mjs) tests included by the default [test runner](../../scripts/test.mjs).
 
+Agent 直接提交或外部 Compiler 的替代以稳定 change ID、摘要和固定来源保存，不附加虚构的 inference receipt 或 P2–P4。部分跨块替代退役相交旧表示，残余来源恢复原文；迟到候选与已应用主动范围冲突时不能采纳。产物仍留存供独立读取。
+
+直接 ctx_compress 调用在成功采纳且完整交互离开保护区后，可整组替代为已完成交互的文字记录，以去掉 replacementText 的重复驻留。并列调用的参数和结果继续可读；原 native call/result 保留于历史，未完成或含非文字多模态载荷的交互保持原样。
+
 ## Representation
 
 Each graph contains id, title, nodes, edges and annotations. Nodes contain id, label and sourceEntryIds. Edges contain from, to, label and sourceEntryIds and name existing graph-local nodes. Annotations contain nodeIds, text and sourceEntryIds; an empty nodeIds list addresses the graph as a whole. IDs are unique within their scope. Graphs may be disconnected and the graphs array may be empty.

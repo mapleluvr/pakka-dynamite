@@ -1,3 +1,4 @@
+import { createAgentFacet } from "@pakka/agent";
 import type { PocketProductOptions } from "@pakka/webui";
 import { fileURLToPath } from "node:url";
 import { createDynamitePlugin, type DynamitePluginOptions } from "./plugin.ts";
@@ -16,10 +17,14 @@ export function assembleProduct(
     previous = product.runtime.setupConversation;
   const oldServices = product.extensionServices;
   const inference = product.runtime.inference;
+  const facet = createAgentFacet({id:'dynamite-context-tools',version:'1.0.0',profiles:options.profiles??['default'],tools:plugin.tools,instructions:'Use ctx_search and ctx_expand to recover sources. Queue ctx_compress or ctx_reduce when earlier context is obsolete; distinguish queued changes from applied ones. Compaction text can become outdated. Current task instructions and authoritative project materials govern work.'});
+  facet.setEnabled(true);
   return {
     ...product,
     runtime: {
       ...product.runtime,
+      agentFacets: [...(product.runtime.agentFacets??[]),facet],
+      contextSources: [...(product.runtime.contextSources??[]),plugin.contextSource],
       inference: {
         ...inference,
         models: inference?.models ?? [],

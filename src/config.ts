@@ -20,6 +20,12 @@ export type DynamiteConfig = {
 	queueThresholdTokens: number;
 	/** Start async compression runs without waiting for a trigger. */
 	autoCompress: boolean;
+	/** Ordinary triggers apply background P1 only in automatic mode. */
+	applicationMode: "automatic" | "agent";
+	/** Optional hard request guard; null preserves legacy host-owned overflow behavior. */
+	forceThresholdPercentage: number | null;
+	/** Advisory messages; automatic follow-up execution requires explicit host assembly. */
+	sidekick: boolean;
 	/** Windows below this size are not worth a model call. */
 	compressionWindowTokens: number;
 	/** Upper bound for one compression window (a single step may exceed it). */
@@ -81,6 +87,9 @@ export const DEFAULT_CONFIG: DynamiteConfig = {
 	// Opt-in because background summaries add provider calls and become candidates
 	// for later request projection.
 	autoCompress: false,
+	applicationMode: "automatic",
+	forceThresholdPercentage: null,
+	sidekick: false,
 	compressionWindowTokens: 20000,
 	compressionMaxWindowTokens: 60000,
 	compressionMaxOutputTokens: 0,
@@ -194,6 +203,15 @@ export function normalizeConfig(raw: unknown): {
 
 	if (input.compressionFormat === "text" || input.compressionFormat === "tool") config.compressionFormat = input.compressionFormat;
 	else if (input.compressionFormat !== undefined) warnings.push("compressionFormat must be text or tool; using default");
+
+	if (input.applicationMode === "automatic" || input.applicationMode === "agent") config.applicationMode = input.applicationMode;
+	else if (input.applicationMode !== undefined) warnings.push("applicationMode must be automatic or agent; using default");
+
+	if (input.forceThresholdPercentage === null) config.forceThresholdPercentage = null;
+	else if (typeof input.forceThresholdPercentage === "number" && Number.isFinite(input.forceThresholdPercentage) && input.forceThresholdPercentage > 80 && input.forceThresholdPercentage < 100) config.forceThresholdPercentage = input.forceThresholdPercentage;
+	else if (input.forceThresholdPercentage !== undefined) warnings.push("forceThresholdPercentage must be null or between 80 and 100");
+	if (typeof input.sidekick === "boolean") config.sidekick = input.sidekick;
+	else if (input.sidekick !== undefined) warnings.push("sidekick must be boolean");
 
 	const autoCompress = readBoolean(input.autoCompress);
 	if (autoCompress !== undefined) config.autoCompress = autoCompress;
