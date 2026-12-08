@@ -1,4 +1,4 @@
-import { createHistorianSession, type HistorianSession } from "@pakka/agent";
+import { createHistorianSession, type RuntimeContextSource, type ToolInvocationScope, type HistorianSession } from "@pakka/agent";
 import { join, dirname } from "node:path";
 import { createHistorian, type Historian } from "./historian.ts";
 import type { HistorianConfiguration } from "./settings.ts";
@@ -14,6 +14,7 @@ import type {
 } from "@pakka/webui/backend";
 import {
   createDynamite,
+  createDynamiteTools,
   DEFAULT_STRATEGY_ID,
   type DynamiteService,
 } from "./pakka-adapter.ts";
@@ -23,8 +24,16 @@ import {
   type DynamiteWorkbenchClient,
 } from "./workbench.ts";
 import type { DynamiteConfig } from "./config.ts";
+import type { ContextIndex } from "./context-retrieval.ts";
+import { createDynamiteSidekick, type DynamiteSidekick, type SidekickDelivery } from "./sidekick.ts";
 
 export interface DynamitePluginOptions {
+  /** Dedicated per-Conversation index, including its lifecycle, is owned by this integrator. */
+  readonly contextIndex?: (target: ConversationRef) => ContextIndex;
+  readonly profiles?: readonly string[];
+  readonly materialState?: (target: ConversationRef, check: () => void) => Promise<{revision: string; needsAttention: boolean; description: string; taskComplete?: boolean}>;
+  /** Explicit host transport; omission provides passive request hints only. */
+  readonly sidekickDelivery?: (target: ConversationRef, check: () => void) => SidekickDelivery;
   readonly defaults?: Partial<DynamiteConfig>;
   readonly compressionSession?: { readonly maxCalls: number };
   /** Explicit administrator restriction; omit for personal mode and unrestricted collaboration. */
@@ -33,6 +42,29 @@ export interface DynamitePluginOptions {
 /** Trusted assembly of the domain service; no native model registry or credentials enter this plugin. */
 export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
   const domains = new WeakMap<Runtime, ReturnType<typeof domain>>();
+  const bindings = new Set<{ target: ConversationRef; service: DynamiteService; sidekick: DynamiteSidekick; thresholdSidekick: DynamiteSidekick; check: () => void; invocation: (scope: ToolInvocationScope) => void }>();
+  const tools = createDynamiteTools(scope => {
+    if (!scope) throw Error("Missing tool invocation scope");
+    for (const row of bindings) {
+      try { row.check(); row.invocation(scope); } catch { continue; }
+      return row.service;
+    }
+    throw Error("No authorized Dynamite service for this invocation");
+  });
+  const contextSource: RuntimeContextSource = {
+    id: 'dynamite.sidekick', version: 1, profiles: options.profiles ?? ['default'],
+    async render({target,signal}) {
+      const row = [...bindings].find(item => item.target.sessionId === target.sessionId && item.target.conversationId === target.conversationId && item.target.incarnation === target.incarnation);
+      if (!row) return {text:null,check(){}};
+      row.check();signal?.throwIfAborted();
+      if (!row.service.config().sidekick) return {text:null,check:row.check};
+      const status = await row.service.status(), config = row.service.config();
+      const threshold = config.threshold.mode === 'percentage' ? (status.occupancy?.contextWindow ?? 0) * config.threshold.percentage / 100 : config.threshold.tokens;
+      await row.thresholdSidekick.observe({kind:'threshold',revision:'watermark',needsAttention:!!threshold && (status.occupancy?.tokens ?? 0)>=threshold*0.85,description:'Inspect the current request and queued context changes.'});
+      const notices = await Promise.all([row.sidekick.current(),row.thresholdSidekick.current()]);row.check();signal?.throwIfAborted();
+      return {text:notices.filter(notice=>notice&&notice.delivery!=='delivered').map(notice=>notice!.text).join('\n\n')||null,check:()=>{row.check();signal?.throwIfAborted();if(!row.service.config().sidekick)throw Error('Sidekick disabled before dispatch');}};
+    },
+  };
   // The Host retains principal registration across Conversation configuration changes.
   const owners = new WeakMap<Host, ReturnType<Host["connect"]>>();
   function domain(runtime: Runtime) {
@@ -115,7 +147,9 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
     host: Host;
   }) {
     const state = get(runtime);
+    let closed = false;
     const check = () => {
+      if (closed) throw Error('Dynamite binding closed');
       if (
         !runtime
           .view()
@@ -147,6 +181,8 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
       hooks: ["real_context.write", "context_artifacts.write"],
     });
     let service: DynamiteService;
+    let registered: { target: ConversationRef; service: DynamiteService; sidekick: DynamiteSidekick; thresholdSidekick: DynamiteSidekick; check: () => void; invocation: (scope: ToolInvocationScope) => void } | undefined;
+    let unsubscribeSidekick: (() => void) | undefined;
     let historySession: Promise<HistorianSession> | undefined,
       historyKey = "",
       historian: Historian | undefined;
@@ -194,6 +230,7 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
     };
     try {
       service = createDynamite(owner.bindStrategy(DEFAULT_STRATEGY_ID), {
+        index: options.contextIndex?.(target),
         config: saved.version
           ? saved.config
           : {
@@ -210,6 +247,23 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
         configureHistory,
       });
       await configureHistory(saved.history, check);
+      const sidekick = createDynamiteSidekick({records:runtime.records({namespace:'dynamite.sidekicks'}),key:JSON.stringify([target.sessionId,target.conversationId]),check,delivery:options.sidekickDelivery?.(target,check)});
+      const catalog = runtime.catalog({namespace:'dynamite.invocations',maxPending:1});
+      const thresholdSidekick=createDynamiteSidekick({records:runtime.records({namespace:'dynamite.sidekicks'}),key:JSON.stringify([target.sessionId,target.conversationId,'threshold']),check});
+      registered={target,service,sidekick,thresholdSidekick,check,invocation:scope=>catalog.checkInvocation(target,scope)};
+      bindings.add(registered);
+      let observing = false;
+      unsubscribeSidekick = host.subscribe(event => {
+        if (event.type !== 'receipt' || observing || !service.config().sidekick || !options.materialState) return;
+        observing=true;
+        void (async()=>{
+          await host.waitForIdle();check();
+          if (!service.config().sidekick) return;
+          const material=await options.materialState!(target,check);check();
+          await sidekick.observe({kind:'settled',...material});
+          if(options.sidekickDelivery)await sidekick.deliver();
+        })().catch(()=>{/* No model replay; pending/unknown delivery remains inspectable. */}).finally(()=>{observing=false;});
+      });
     } catch (error) {
       await historian?.close();
       if (historySession) await (await historySession).close();
@@ -219,6 +273,9 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
       throw error;
     }
     return async () => {
+      closed=true;
+      unsubscribeSidekick?.();
+      if(registered)bindings.delete(registered);
       if (state.services.get(target.conversationId)?.service === service)
         state.services.delete(target.conversationId);
       await historian?.close();
@@ -250,5 +307,5 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
       },
     };
   }
-  return Object.freeze({ policies, setupConversation, service });
+  return Object.freeze({ policies, tools, contextSource, setupConversation, service });
 }

@@ -1,4 +1,11 @@
 /** Governed default Pakka service and host-neutral async engine exports. */
+export { compileContext } from "./src/context-compiler.ts";
+export type { ContextCompiler, ContextCompilation, ContextCompilationSource } from "./src/context-compiler.ts";
+export { createDynamiteSidekick } from "./src/sidekick.ts";
+export type { SidekickEvent, SidekickNotice, SidekickDelivery, DynamiteSidekick } from "./src/sidekick.ts";
+export { createContextIndex, contextTokens } from "./src/context-retrieval.ts";
+export type { ContextIndex, ContextDocument, ContextSearch, ContextExpand, ContextHit } from "./src/context-retrieval.ts";
+export type { CompressionSubmission, CompressionReceipt } from "./src/context-change.ts";
 export { createDynamiteSettings, validateDynamiteConfig, DynamiteSettingsError } from "./src/settings.ts";
 export type { DynamiteSettingsSnapshot, DynamiteSettingsRequest, DynamiteSettingsReceipt } from "./src/settings.ts";
 export type { HistorianEvidenceTarget } from "./src/historian-evidence.ts";
@@ -42,6 +49,7 @@ export type {
 export {
   createDynamite,
   createDynamiteTool,
+  createDynamiteTools,
   DEFAULT_STRATEGY_ID,
 } from "./src/pakka-adapter.ts";
 export type { DynamiteOptions, DynamiteService } from "./src/pakka-adapter.ts";

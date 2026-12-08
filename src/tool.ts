@@ -63,7 +63,7 @@ export function createReduceTool(deps: ReduceToolDeps) {
 				);
 			}
 
-			const result = await deps.runtime.reduce(parsed.targets, "model", deps.view(ctx));
+			const result = await deps.runtime.reduce(parsed.targets, "model", deps.view(ctx), params.reason);
 			const lines: string[] = [];
 			if (result.accepted.length > 0) {
 				lines.push(

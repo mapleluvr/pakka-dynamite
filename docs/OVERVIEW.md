@@ -1,10 +1,10 @@
 # Pakka Dynamite
 
-Dynamite 提供宿主授权的上下文策略、P1–P4 产物，以及可独立读写、由 opt-in Historian 接续的 History Book。
+Dynamite 是面向会话轨迹及派生产物的上下文工作台，提供宿主授权的上下文操作、可编程加工与来源导航，以及可独立读写、由 opt-in Historian 接续的 History Book。
 
-当前契约：[产物与原生投影](state/artifacts.md)、[持久化](state/persistence.md)、[History Book](state/history-book.md)、[WebUI 插件](state/webui.md)。接口与使用从 [README](../README.md)、[ENGINE-PORTS](ENGINE-PORTS.md)和 [HISTORY-BOOK](HISTORY-BOOK.md)进入；版本与宿主归档见 [package 清单](../package.json)、[开发配对](../integrations/pakka/pairing.json)和锁文件。
+当前契约：[工作台与组件关系](state/context-workbench.md)、[产物与原生投影](state/artifacts.md)、[持久化](state/persistence.md)、[History Book](state/history-book.md)、[WebUI 插件](state/webui.md)。接口与使用从 [README](../README.md)、[ENGINE-PORTS](ENGINE-PORTS.md)、[检索架构](CONTEXT-RETRIEVAL.md)和 [HISTORY-BOOK](HISTORY-BOOK.md)进入；版本与宿主归档见 [package 清单](../package.json)、[开发配对](../integrations/pakka/pairing.json)和锁文件。
 
-当前没有新增功能实施计划；已采用范围的剩余条件从 [changes/](changes/) 及其宿主 tasks 接续，旧版本限制仍按原记录解释。本机安排使用忽略的 `docs/.temp/active-plan.md`。Pi extension 的设计、模型与比较研究保留原适用范围，当前 Pakka 行为由上述 state 定义。
+当前工作为 issues #3–#6 的上下文工作台 refactor，采用依据见 [形成记录](changes/context-workbench.md)；本机活跃计划位于已忽略的 `docs/.temp/active-plan.md`。state 描述采用的预期，完成度与实验结论由计划和验证记录说明。Pi extension 的设计、模型与比较研究保留原适用范围。
 
 ```yaml
 验证底座: npm test、npm run typecheck、npm run build；安装消费按 smoke:package / smoke:history 选用

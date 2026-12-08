@@ -33,6 +33,9 @@ export const targetSchema = object({
 const configFields = {
   enabled: bool,
   autoCompress: bool,
+  applicationMode: { enum: ["automatic", "agent"] } as Schema,
+  forceThresholdPercentage: nullable(num(99.999, 80.001)),
+  sidekick: bool,
   threshold: {
     anyOf: [
       object({ mode: { enum: ["percentage"] }, percentage: num(80, 0.0001) }),

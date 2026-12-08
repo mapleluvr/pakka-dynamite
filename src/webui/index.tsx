@@ -477,6 +477,18 @@ export function DynamiteSettings({ ui, bindings }: Props) {
                   }
                 />
               </Field>
+              <Field title="普通水位线的应用方式" description="摘要生成与应用分别控制。主动管理只应用 Agent 排队的变更。">
+                <select aria-label="普通水位线的应用方式" value={draft.applicationMode} disabled={!editable} onChange={event=>change("applicationMode", event.target.value as DynamiteConfig["applicationMode"])}>
+                  <option value="automatic">应用 Agent 变更与后台摘要</option>
+                  <option value="agent">由 Agent 主动管理</option>
+                </select>
+              </Field>
+              <Field title="Force-Compact 线" description="预计请求达到该比例时应用一轮就绪摘要；仍超限会暂停请求并说明原因。留空沿用宿主溢出处理。">
+                <input aria-label="Force-Compact 线" type="number" min="81" max="99" step="1" placeholder="未启用" value={draft.forceThresholdPercentage??""} disabled={!editable} onChange={event=>change("forceThresholdPercentage",event.target.value===""?null:Number(event.target.value))}/>
+              </Field>
+              <Field title="上下文整理提示" description="接近水位线或获准材料需要整理时提示 Agent。主动唤起后续 turn 由宿主另外装配。">
+                <input aria-label="上下文整理提示" type="checkbox" checked={draft.sidekick} disabled={!editable} onChange={event=>change("sidekick",event.target.checked)}/>
+              </Field>
               <section className="dynamite-setting">
                 <h3>触发阈值</h3>
                 <div className="dynamite-inline">
