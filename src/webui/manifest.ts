@@ -38,9 +38,9 @@ export const manifest: ExtensionManifest = {
     publisher: "Pakka",
     source: "@pakka/dynamite",
     interaction:
-      "从对话菜单进入上下文与压缩。各 Conversation 独立保存设置；History Book 与工作状态在同一页面查看。",
+      "从 Conversation 的 ⋯ 菜单打开「上下文与压缩」，也可输入 /dynamite。设置按 Conversation 保存；在「工作状态」查看并应用就绪候选。",
     capabilities:
-      "读取上下文状态与已保存产物；按明确操作保存策略、启停自动压缩和 History Book，或执行一次压缩。模型调用沿当前授权与预算。",
+      "为 Agent 提供原文检索、回读、移出与压缩工具。可分别设置后台摘要生成、普通应用模式、Force-Compact 与整理提示，也可启停 Historian 自动记史。关闭自动记史会保留已发表的 Book；模型调用受宿主授权与预算约束。",
   },
   entries: [
     {

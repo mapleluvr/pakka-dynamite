@@ -17,7 +17,7 @@ export function assembleProduct(
     previous = product.runtime.setupConversation;
   const oldServices = product.extensionServices;
   const inference = product.runtime.inference;
-  const facet = createAgentFacet({id:'dynamite-context-tools',version:'1.0.0',profiles:options.profiles??['default'],tools:plugin.tools,instructions:'Use ctx_search and ctx_expand to recover sources. Queue ctx_compress or ctx_reduce when earlier context is obsolete; distinguish queued changes from applied ones. Compaction text can become outdated. Current task instructions and authoritative project materials govern work.'});
+  const facet = createAgentFacet({id:'dynamite-context-tools',version:'1.0.0',profiles:options.profiles??['default'],tools:plugin.tools,instructions:'Use ctx_search to find earlier work. Verify a derived clue by passing a sourceRefs id and version to ctx_expand. Use ctx_reduce for spent material; use ctx_compress to retain needed facts from a longer range. Check compression by its original id: queued changes may still be in the request. Recheck stale summaries against current instructions and project materials.'});
   facet.setEnabled(true);
   return {
     ...product,
