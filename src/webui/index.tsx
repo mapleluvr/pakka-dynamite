@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { UiViewProps } from "@pakka/webui-sdk";
 import type { ExtensionServiceBinding } from "@pakka/client/extensions";
 import {
@@ -69,22 +69,189 @@ function Gear() {
     </svg>
   );
 }
+export type DynamiteFieldError = {
+  field: string;
+  label: string;
+  tab: "policy" | "model" | "history";
+  message: string;
+};
+
+export function validateDynamiteSettings(
+  config: DynamiteConfig,
+  history: HistorianConfiguration | null,
+): {
+  errors: Record<string, string>;
+  list: DynamiteFieldError[];
+  summary: string;
+} {
+  const list: DynamiteFieldError[] = [];
+  const add = (
+    field: string,
+    label: string,
+    tab: DynamiteFieldError["tab"],
+    message: string,
+  ) => list.push({ field, label, tab, message });
+
+  if (
+    config.forceThresholdPercentage !== null &&
+    (typeof config.forceThresholdPercentage !== "number" ||
+      !Number.isFinite(config.forceThresholdPercentage) ||
+      config.forceThresholdPercentage < 80.001 ||
+      config.forceThresholdPercentage > 99.999)
+  ) {
+    add(
+      "forceThresholdPercentage",
+      "Force-Compact 线",
+      "policy",
+      "须留空或填写 81 至 99 之间的数值",
+    );
+  }
+  if (config.threshold.mode === "percentage") {
+    const pct = config.threshold.percentage;
+    if (
+      typeof pct !== "number" ||
+      !Number.isFinite(pct) ||
+      pct < 0.0001 ||
+      pct > 80
+    ) {
+      add("threshold", "触发阈值", "policy", "百分比须大于 0 且不超过 80");
+    }
+  } else {
+    const tokens = config.threshold.tokens;
+    if (!Number.isSafeInteger(tokens) || tokens < 1) {
+      add("threshold", "触发阈值", "policy", "Token 数须为不小于 1 的整数");
+    }
+  }
+  if (
+    !Number.isSafeInteger(config.protectedTail.steps) ||
+    config.protectedTail.steps < 2
+  ) {
+    add("protectedTail.steps", "最近内容保护（步骤）", "policy", "须为不小于 2 的整数");
+  }
+  if (
+    !Number.isSafeInteger(config.protectedTail.tokens) ||
+    config.protectedTail.tokens < 1
+  ) {
+    add("protectedTail.tokens", "最近内容保护（Token）", "policy", "须为不小于 1 的整数");
+  }
+  if (
+    !Number.isSafeInteger(config.queueThresholdTokens) ||
+    config.queueThresholdTokens < 1
+  ) {
+    add("queueThresholdTokens", "可精简队列阈值", "policy", "须为不小于 1 的整数");
+  }
+  if (
+    !Number.isSafeInteger(config.compressionAttemptsPerModel) ||
+    config.compressionAttemptsPerModel < 1 ||
+    config.compressionAttemptsPerModel > 128
+  ) {
+    add(
+      "compressionAttemptsPerModel",
+      "每个模型的尝试次数",
+      "model",
+      "须为 1 至 128 的整数",
+    );
+  }
+  if (
+    !Number.isSafeInteger(config.compressionWindowTokens) ||
+    config.compressionWindowTokens < 1
+  ) {
+    add("compressionWindowTokens", "最小窗口 Token", "model", "须为不小于 1 的整数");
+  }
+  if (
+    !Number.isSafeInteger(config.compressionMaxWindowTokens) ||
+    config.compressionMaxWindowTokens < 1
+  ) {
+    add("compressionMaxWindowTokens", "最大窗口 Token", "model", "须为不小于 1 的整数");
+  }
+  if (
+    !Number.isSafeInteger(config.compressionContextSteps) ||
+    config.compressionContextSteps < 0
+  ) {
+    add("compressionContextSteps", "前文步骤", "model", "须为不小于 0 的整数");
+  }
+  if (
+    !Number.isSafeInteger(config.compressionMaxOutputTokens) ||
+    config.compressionMaxOutputTokens < 0
+  ) {
+    add("compressionMaxOutputTokens", "输出上限", "model", "须为不小于 0 的整数");
+  }
+  if (history) {
+    if (
+      !Number.isSafeInteger(history.maxCalls) ||
+      history.maxCalls < 1 ||
+      history.maxCalls > 32
+    ) {
+      add("history.maxCalls", "单批调用上限", "history", "须为 1 至 32 的整数");
+    }
+    if (!Number.isSafeInteger(history.maxAttempts) || history.maxAttempts < 1) {
+      add(
+        "history.maxAttempts",
+        "Book 累计调用上限",
+        "history",
+        "须为不小于 1 的整数",
+      );
+    }
+  }
+  const errors = Object.fromEntries(
+    list.map((item) => [item.field, `${item.label}：${item.message}。`]),
+  );
+  const summary =
+    list.length > 0
+      ? `无法保存配置，请修正以下字段：${list.map((item) => `${item.label}（${item.message}）`).join("；")}。`
+      : "";
+  return { errors, list, summary };
+}
+
+type FieldControlProps = {
+  id: string;
+  "aria-describedby"?: string;
+  "aria-invalid"?: true;
+};
+
 function Field({
   title,
   description,
+  error,
+  id,
   children,
 }: {
   title: string;
   description?: string;
-  children: ReactNode;
+  error?: string;
+  id?: string;
+  children: ReactNode | ((control: FieldControlProps) => ReactNode);
 }) {
+  const generatedId = useId();
+  const isRenderProp = typeof children === "function";
+  const controlId = id ?? generatedId;
+  const descriptionId = description ? `${controlId}-desc` : undefined;
+  const errorId = error ? `${controlId}-error` : undefined;
+  const describedBy =
+    [descriptionId, errorId].filter(Boolean).join(" ") || undefined;
+  const controlProps: FieldControlProps = {
+    id: controlId,
+    ...(describedBy ? { "aria-describedby": describedBy } : {}),
+    ...(error ? { "aria-invalid": true as const } : {}),
+  };
   return (
     <div className="dynamite-field">
       <div>
-        <h3>{title}</h3>
-        {description && <p>{description}</p>}
+        {isRenderProp || id ? (
+          <label htmlFor={controlId} className="dynamite-field-label">
+            {title}
+          </label>
+        ) : (
+          <h3>{title}</h3>
+        )}
+        {description && <p id={descriptionId}>{description}</p>}
+        {error && (
+          <p id={errorId} className="dynamite-error dynamite-field-error">
+            {error}
+          </p>
+        )}
       </div>
-      {children}
+      {isRenderProp ? children(controlProps) : children}
     </div>
   );
 }
@@ -93,11 +260,13 @@ export function DynamiteSettings({ ui, bindings }: Props) {
     key = target
       ? `pakka.dynamite.${target.sessionId}.${target.conversationId}`
       : "";
+  const formId = useId();
   const [view, setView] = useState<DynamiteWorkbenchView | null>(null),
     [draft, setDraft] = useState<DynamiteConfig | null>(null),
     [tab, setTab] = useState("policy"),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
+    [fieldErrors, setFieldErrors] = useState<Record<string, string>>({}),
     [message, setMessage] = useState(""),
     [pending, setPending] = useState<Pending | null>(null),
     [conflict, setConflict] = useState<DynamiteWorkbenchView | null>(null),
@@ -215,12 +384,25 @@ export function DynamiteSettings({ ui, bindings }: Props) {
       (JSON.stringify(draft) !== JSON.stringify(view.config) ||
         JSON.stringify(history) !== JSON.stringify(view.history)),
     editable = !!view?.available && !!view?.canConfigure && !busy && !pending;
+  function clearFieldError(field: string) {
+    setFieldErrors((prev) => {
+      if (!(field in prev)) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  }
   function change<K extends keyof DynamiteConfig>(
     key: K,
     value: DynamiteConfig[K],
   ) {
     if (!editable || !draft) return;
     setDraft({ ...draft, [key]: value });
+    clearFieldError(String(key));
+    if (key === "protectedTail") {
+      clearFieldError("protectedTail.steps");
+      clearFieldError("protectedTail.tokens");
+    }
     setMessage("");
   }
   function accept(current: DynamiteWorkbenchView) {
@@ -230,10 +412,26 @@ export function DynamiteSettings({ ui, bindings }: Props) {
     setHistory(current.history);
     setPending(null);
     setConflict(null);
+    setFieldErrors({});
     setMessage("已保存配置");
   }
   async function save() {
     if (!view || !draft || !dirty || pending) return;
+    const validation = validateDynamiteSettings(draft, history);
+    if (validation.list.length > 0) {
+      setFieldErrors(validation.errors);
+      setError(validation.summary);
+      setMessage("");
+      const first = validation.list[0]!;
+      setTab(first.tab);
+      if (typeof document !== "undefined") {
+        requestAnimationFrame(() => {
+          document.getElementById(`${formId}-${first.field}`)?.focus();
+        });
+      }
+      return;
+    }
+    setFieldErrors({});
     if (
       draft.autoCompress &&
       !view.config.autoCompress &&
@@ -260,8 +458,12 @@ export function DynamiteSettings({ ui, bindings }: Props) {
             expectedVersion: request.expectedVersion,
           }),
         );
-      } catch {
-        throw new SaveRefused("请检查数值范围和必填项");
+      } catch (reason) {
+        throw new SaveRefused(
+          reason instanceof Error && reason.message
+            ? `配置校验未通过：${reason.message}`
+            : "配置校验未通过，请核对上方字段提示。",
+        );
       }
       setPending(request);
       const result = decodeValue(
@@ -370,22 +572,42 @@ export function DynamiteSettings({ ui, bindings }: Props) {
     title: string,
     min = 0,
     description?: string,
-  ) =>
-    draft && (
-      <Field title={title} description={description}>
-        <input
-          type="number"
-          min={min}
-          step="1"
-          value={String(draft[name])}
-          disabled={!editable}
-          onChange={(event) => {
-            if (event.target.value !== "")
-              change(name, Number(event.target.value) as never);
-          }}
-        />
-      </Field>
+    max?: number,
+  ) => {
+    const rangeText =
+      max !== undefined
+        ? `有效范围：${min} 至 ${max} 的整数。`
+        : `有效范围：不小于 ${min} 的整数。`;
+    const fullDescription = description
+      ? `${description} ${rangeText}`
+      : rangeText;
+    return (
+      draft && (
+        <Field
+          id={`${formId}-${name}`}
+          title={title}
+          description={fullDescription}
+          error={fieldErrors[name]}
+        >
+          {(control) => (
+            <input
+              {...control}
+              type="number"
+              min={min}
+              max={max}
+              step="1"
+              value={String(draft[name])}
+              disabled={!editable}
+              onChange={(event) => {
+                if (event.target.value !== "")
+                  change(name, Number(event.target.value) as never);
+              }}
+            />
+          )}
+        </Field>
+      )
     );
+  };
   if (!view || !draft)
     return (
       <div className="dynamite-page">
@@ -483,8 +705,32 @@ export function DynamiteSettings({ ui, bindings }: Props) {
                   <option value="agent">由 Agent 主动管理</option>
                 </select>
               </Field>
-              <Field title="Force-Compact 线" description="预计请求达到该比例时应用一轮就绪摘要；仍超限会暂停请求并说明原因。留空沿用宿主溢出处理。">
-                <input aria-label="Force-Compact 线" type="number" min="81" max="99" step="1" placeholder="未启用" value={draft.forceThresholdPercentage??""} disabled={!editable} onChange={event=>change("forceThresholdPercentage",event.target.value===""?null:Number(event.target.value))}/>
+              <Field
+                id={`${formId}-forceThresholdPercentage`}
+                title="Force-Compact 线"
+                description="预计请求达到该比例时应用一轮就绪摘要；仍超限会暂停请求并说明原因。留空沿用宿主溢出处理。有效范围：81 至 99。"
+                error={fieldErrors.forceThresholdPercentage}
+              >
+                {(control) => (
+                  <input
+                    {...control}
+                    type="number"
+                    min="81"
+                    max="99"
+                    step="1"
+                    placeholder="未启用"
+                    value={draft.forceThresholdPercentage ?? ""}
+                    disabled={!editable}
+                    onChange={(event) =>
+                      change(
+                        "forceThresholdPercentage",
+                        event.target.value === ""
+                          ? null
+                          : Number(event.target.value),
+                      )
+                    }
+                  />
+                )}
               </Field>
               <Field title="上下文整理提示" description="接近水位线或获准材料需要整理时提示 Agent。主动唤起后续 turn 由宿主另外装配。">
                 <input aria-label="上下文整理提示" type="checkbox" checked={draft.sidekick} disabled={!editable} onChange={event=>change("sidekick",event.target.checked)}/>
@@ -509,7 +755,14 @@ export function DynamiteSettings({ ui, bindings }: Props) {
                     <option value="tokens">绝对 Token</option>
                   </select>
                   <input
+                    id={`${formId}-threshold`}
                     aria-label="触发阈值"
+                    aria-invalid={fieldErrors.threshold ? true : undefined}
+                    aria-describedby={
+                      fieldErrors.threshold
+                        ? `${formId}-threshold-error`
+                        : undefined
+                    }
                     type="number"
                     min={draft.threshold.mode === "percentage" ? 0.0001 : 1}
                     max={draft.threshold.mode === "percentage" ? 80 : undefined}
@@ -537,6 +790,14 @@ export function DynamiteSettings({ ui, bindings }: Props) {
                     }}
                   />
                 </div>
+                {fieldErrors.threshold && (
+                  <p
+                    id={`${formId}-threshold-error`}
+                    className="dynamite-error dynamite-field-error"
+                  >
+                    {fieldErrors.threshold}
+                  </p>
+                )}
                 {draft.threshold.mode === "percentage" && (
                   <input
                     aria-label="阈值快捷调整"
@@ -558,31 +819,47 @@ export function DynamiteSettings({ ui, bindings }: Props) {
               <section className="dynamite-setting">
                 <h3>最近内容保护</h3>
                 <div className="dynamite-inline">
-                  {(["steps", "tokens"] as const).map((name) => (
-                    <label key={name}>
-                      {name === "steps" ? "步骤" : "Token"}
-                      <input
-                        type="number"
-                        min={name === "steps" ? 2 : 1}
-                        value={draft.protectedTail[name]}
-                        disabled={!editable}
-                        onChange={(event) => {
-                          if (event.target.value)
-                            change("protectedTail", {
-                              ...draft.protectedTail,
-                              [name]: Number(event.target.value),
-                            });
-                        }}
-                      />
-                    </label>
-                  ))}
+                  {(["steps", "tokens"] as const).map((name) => {
+                    const fieldKey = `protectedTail.${name}`;
+                    const fieldError = fieldErrors[fieldKey];
+                    const errId = `${formId}-${fieldKey}-error`;
+                    return (
+                      <label key={name}>
+                        {name === "steps" ? "步骤（至少 2）" : "Token（至少 1）"}
+                        <input
+                          id={`${formId}-${fieldKey}`}
+                          type="number"
+                          min={name === "steps" ? 2 : 1}
+                          aria-invalid={fieldError ? true : undefined}
+                          aria-describedby={fieldError ? errId : undefined}
+                          value={draft.protectedTail[name]}
+                          disabled={!editable}
+                          onChange={(event) => {
+                            if (event.target.value)
+                              change("protectedTail", {
+                                ...draft.protectedTail,
+                                [name]: Number(event.target.value),
+                              });
+                          }}
+                        />
+                        {fieldError && (
+                          <span
+                            id={errId}
+                            className="dynamite-error dynamite-field-error"
+                          >
+                            {fieldError}
+                          </span>
+                        )}
+                      </label>
+                    );
+                  })}
                 </div>
                 <p>
                   两项保护取并集。一步包含完整助手响应及其工具结果，至少保留 2
                   步。
                 </p>
               </section>
-              <details>
+              <details open={Boolean(fieldErrors.queueThresholdTokens) || undefined}>
                 <summary>高级触发条件</summary>
                 {number("queueThresholdTokens", "可精简队列阈值", 1)}
               </details>
@@ -689,6 +966,8 @@ export function DynamiteSettings({ ui, bindings }: Props) {
                     "compressionAttemptsPerModel",
                     "每个模型的尝试次数",
                     1,
+                    undefined,
+                    128,
                   )}
                   <Field
                     title="备用模型"
@@ -745,7 +1024,16 @@ export function DynamiteSettings({ ui, bindings }: Props) {
                   <option value="text">文本摘要</option>
                 </select>
               </Field>
-              <details>
+              <details
+                open={
+                  Boolean(
+                    fieldErrors.compressionWindowTokens ||
+                      fieldErrors.compressionMaxWindowTokens ||
+                      fieldErrors.compressionContextSteps ||
+                      fieldErrors.compressionMaxOutputTokens,
+                  ) || undefined
+                }
+              >
                 <summary>窗口与输出</summary>
                 {number("compressionWindowTokens", "最小窗口 Token", 1)}
                 {number("compressionMaxWindowTokens", "最大窗口 Token", 1)}
@@ -813,39 +1101,52 @@ export function DynamiteSettings({ ui, bindings }: Props) {
               </Field>
               {history && (
                 <>
-                  <Field title="单批调用上限">
-                    <input
-                      aria-label="记史单批调用上限"
-                      type="number"
-                      min="1"
-                      max="32"
-                      value={history.maxCalls}
-                      disabled={!editable}
-                      onChange={(event) =>
-                        setHistory({
-                          ...history,
-                          maxCalls: Number(event.target.value),
-                        })
-                      }
-                    />
+                  <Field
+                    id={`${formId}-history.maxCalls`}
+                    title="单批调用上限"
+                    description="有效范围：1 至 32 的整数。"
+                    error={fieldErrors["history.maxCalls"]}
+                  >
+                    {(control) => (
+                      <input
+                        {...control}
+                        type="number"
+                        min="1"
+                        max="32"
+                        value={history.maxCalls}
+                        disabled={!editable}
+                        onChange={(event) => {
+                          setHistory({
+                            ...history,
+                            maxCalls: Number(event.target.value),
+                          });
+                          clearFieldError("history.maxCalls");
+                        }}
+                      />
+                    )}
                   </Field>
                   <Field
+                    id={`${formId}-history.maxAttempts`}
                     title="Book 累计调用上限"
-                    description="已消耗次数在重开后保留；调整上限不会清空用量。"
+                    description="已消耗次数在重开后保留；调整上限不会清空用量。有效范围：不小于 1 的整数。"
+                    error={fieldErrors["history.maxAttempts"]}
                   >
-                    <input
-                      aria-label="Book 累计调用上限"
-                      type="number"
-                      min={history.maxCalls}
-                      value={history.maxAttempts}
-                      disabled={!editable}
-                      onChange={(event) =>
-                        setHistory({
-                          ...history,
-                          maxAttempts: Number(event.target.value),
-                        })
-                      }
-                    />
+                    {(control) => (
+                      <input
+                        {...control}
+                        type="number"
+                        min={history.maxCalls}
+                        value={history.maxAttempts}
+                        disabled={!editable}
+                        onChange={(event) => {
+                          setHistory({
+                            ...history,
+                            maxAttempts: Number(event.target.value),
+                          });
+                          clearFieldError("history.maxAttempts");
+                        }}
+                      />
+                    )}
                   </Field>
                   <p>先保存模型与预算，再从后续产物启用记史。</p>
                 </>
@@ -1044,6 +1345,8 @@ export function DynamiteSettings({ ui, bindings }: Props) {
                 onClick={() => {
                   setDraft(view.config);
                   setHistory(view.history);
+                  setFieldErrors({});
+                  setError("");
                   setMessage("");
                 }}
               >
