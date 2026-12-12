@@ -119,6 +119,8 @@
 .dynamite-layout nav button[aria-current="page"] {
   background: var(--color-background-muted);
   color: var(--app-accent);
+  font-weight: 600;
+  border-inline-start: 3px solid var(--app-accent);
 }
 .dynamite-content {
   min-width: 0;
@@ -186,6 +188,7 @@
   padding: 16px 18px;
   margin: 20px 0;
   background: var(--color-background-muted);
+  border: 1px solid var(--app-line);
   border-radius: 10px;
   font-size: 13px;
   line-height: 1.8;
@@ -276,6 +279,10 @@
   .dynamite-layout nav button {
     padding: 8px 12px;
     flex: none;
+  }
+  .dynamite-layout nav button[aria-current="page"] {
+    border-inline-start: 0;
+    border-bottom: 3px solid var(--app-accent);
   }
   .dynamite-field {
     gap: 14px;
