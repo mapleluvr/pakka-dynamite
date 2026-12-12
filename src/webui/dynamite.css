@@ -130,10 +130,21 @@
   font-weight: 550;
   margin: 0 0 8px;
 }
-.dynamite-page h3 {
+.dynamite-page h3,
+.dynamite-field-label {
+  display: block;
   font-size: 14px;
   font-weight: 550;
   margin: 0 0 6px;
+}
+.dynamite-page input[aria-invalid="true"],
+.dynamite-page select[aria-invalid="true"],
+.dynamite-page textarea[aria-invalid="true"] {
+  border-color: var(--color-danger, #c62828);
+}
+.dynamite-field-error {
+  margin-top: 4px;
+  font-size: 12px;
 }
 .dynamite-field {
   display: flex;
