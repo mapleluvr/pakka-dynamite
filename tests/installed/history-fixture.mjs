@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { listenHttp } from "../helpers/listen-http.mjs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { createRuntime, createCompresserSession, createHistorianSession } from "@pakka/agent";
@@ -121,7 +122,7 @@ export async function historyFixture(root, { tools = [], reply = () => ({ text: 
 			res.end("data: [DONE]\n\n");
 		})().catch((error) => res.destroy(error));
 	});
-	await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+	await listenHttp(server);
 	const endpoint = `http://127.0.0.1:${server.address().port}/v1`;
 	const compresser = await createCompresserSession({
 		storageDir: join(dataDir, "compresser"),

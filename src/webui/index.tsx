@@ -584,7 +584,7 @@ export function DynamiteSettings({ ui, bindings }: Props) {
               </section>
               <details>
                 <summary>高级触发条件</summary>
-                {number("queueThresholdTokens", "可精简队列阈值", 1)}
+                {number("queueThresholdTokens", "占用未知时的队列阈值", 1)}
               </details>
             </>
           )}

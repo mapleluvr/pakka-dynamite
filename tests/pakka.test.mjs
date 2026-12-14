@@ -76,7 +76,7 @@ test("request trigger re-reads its own artifact version and keeps protected tail
 		const host = await f.start(),
 			user = await turns(host),
 			{ binding } = activate(host);
-		service = install(binding, { queueThresholdTokens: 1 });
+		service = install(binding, { threshold: { mode: "tokens", tokens: 1 } });
 		await service.reduce("#1,#8");
 		await next(host, user, "TRIGGER");
 		assert.match(wireText(f.requests.at(-1)), /\[#1 omitted\]/);

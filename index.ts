@@ -1,9 +1,15 @@
 /** Governed default Pakka service and host-neutral async engine exports. */
+export { createApplicationPlanner, pressureFor } from "./src/application-policy.ts";
+export type { ApplicationDecision, ApplicationInput, PressureReview, TargetReview } from "./src/application-policy.ts";
+export { createStepFeedback, requestEvidence, planReduction, reductionText, REDUCE_GUIDANCE } from "./src/step-feedback.ts";
+export type { FeedbackRequest, FeedbackOptions, ReductionReceipt } from "./src/step-feedback.ts";
 export { compileContext } from "./src/context-compiler.ts";
 export type { ContextCompiler, ContextCompilation, ContextCompilationSource } from "./src/context-compiler.ts";
 export { createDynamiteSidekick } from "./src/sidekick.ts";
 export type { SidekickEvent, SidekickNotice, SidekickDelivery, DynamiteSidekick } from "./src/sidekick.ts";
-export { createContextIndex, contextTokens } from "./src/context-retrieval.ts";
+export type { PairSubmission, PairReceipt, PairEdit } from "./src/tool-pairs.ts";
+export type { ContextRead } from "./src/context-retrieval.ts";
+export { createContextIndex, contextTokens, createContextReader } from "./src/context-retrieval.ts";
 export type { ContextIndex, ContextDocument, ContextSearch, ContextExpand, ContextHit } from "./src/context-retrieval.ts";
 export type { CompressionSubmission, CompressionReceipt } from "./src/context-change.ts";
 export { createDynamiteSettings, validateDynamiteConfig, DynamiteSettingsError } from "./src/settings.ts";

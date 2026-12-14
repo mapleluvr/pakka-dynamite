@@ -50,8 +50,11 @@ writeFileSync(
   join(consumer, "package.json"),
   JSON.stringify({ private: true, type: "module", dependencies }, null, 2),
 );
-for (const file of ["history-fixture.mjs", "history-standalone.mjs"])
-  copyFileSync(join(root, "tests/installed", file), join(consumer, file));
+for (const file of ["helpers/listen-http.mjs", "installed/history-fixture.mjs", "installed/history-standalone.mjs"]) {
+  const destination = join(consumer, "tests", file);
+  mkdirSync(dirname(destination), { recursive: true });
+  copyFileSync(join(root, "tests", file), destination);
+}
 function run(name, args) {
   const result = spawnSync(process.execPath, args, {
     cwd: consumer,
@@ -82,7 +85,7 @@ function run(name, args) {
     throw new Error(name + " failed; see " + evidence);
 }
 run("install", [npm, "install", "--ignore-scripts", "--no-audit", "--no-fund"]);
-run("standalone", ["history-standalone.mjs", join(consumer, "standalone")]);
+run("standalone", ["tests/installed/history-standalone.mjs", join(consumer, "standalone")]);
 run("book-example", ["node_modules/@pakka/dynamite/examples/history-book.mjs"]);
 writeFileSync(
   join(evidence, "result.json"),

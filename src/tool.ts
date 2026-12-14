@@ -4,6 +4,7 @@
  */
 
 import type { HostView, DynamiteRuntime } from "./runtime.ts";
+import { REDUCE_GUIDANCE, reductionText } from "./step-feedback.ts";
 import { parseTags } from "./tags.ts";
 
 export const CTX_REDUCE_TOOL_NAME = "ctx_reduce";
@@ -33,7 +34,7 @@ export const CTX_REDUCE_PARAMETERS = {
 } as const;
 
 export const CTX_REDUCE_DESCRIPTION =
-	"Queue numbered messages or Compaction:N blocks to leave future model requests. At a threshold or operator flush, eligible items leave the projection; protected items wait. Original entries remain available through ctx_search and ctx_expand when installed. Keep current instructions and still-needed evidence.";
+	"Queue numbered messages or Compaction:N blocks for removal. " + REDUCE_GUIDANCE;
 
 export type ReduceToolDeps = {
 	runtime: DynamiteRuntime;
@@ -47,7 +48,7 @@ export function createReduceTool(deps: ReduceToolDeps) {
 		label: "Context reduce",
 		description: CTX_REDUCE_DESCRIPTION,
 		promptSnippet:
-			"ctx_reduce — queue messages or compaction blocks for removal from the next request",
+			"ctx_reduce — batch spent tags alongside work; protected tags wait",
 		parameters: CTX_REDUCE_PARAMETERS,
 		execute: async (
 			_toolCallId: string,
@@ -64,25 +65,7 @@ export function createReduceTool(deps: ReduceToolDeps) {
 			}
 
 			const result = await deps.runtime.reduce(parsed.targets, "model", deps.view(ctx), params.reason);
-			const lines: string[] = [];
-			if (result.accepted.length > 0) {
-				lines.push(
-					`queued ${result.accepted.length} item(s): ${result.accepted.map((entry) => entry.label).join(", ")}`,
-				);
-			} else {
-				lines.push("nothing queued");
-			}
-			if (parsed.invalid.length > 0)
-				lines.push(`unparsed: ${parsed.invalid.join(", ")}`);
-			if (result.rejected.length > 0) {
-				lines.push(
-					`rejected: ${result.rejected.map((entry) => `${entry.label} (${entry.reason})`).join(", ")}`,
-				);
-			}
-			lines.push(
-				"Eligible items leave the request at an occupancy or queue trigger, or an operator flush. Protected items wait; original history is retained.",
-			);
-			return { content: [{ type: "text", text: lines.join("\n") }], details: undefined };
+			return { content: [{ type: "text", text: reductionText(result, parsed.invalid) }], details: undefined };
 		},
 	};
 }

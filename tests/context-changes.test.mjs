@@ -85,6 +85,41 @@ function fixture(config = {}) {
   };
 }
 
+test("an authorized replacement stays pending below target and earns net credit only under pressure",async()=>{
+  for (const size of [1000,35000]) {
+    const f=fixture({applicationMode:"agent"});
+    f.frame.usage={tokens:120000,contextWindow:204000};
+    f.frame.fileEntries[2].message.content="data".repeat(size);
+    await f.runtime.submitCompression({id:"change",tags:"#3-6",replacementText:"keep the conclusion"},f.view);
+    const plan=await f.runtime.projection(f.view);
+    assert.equal(plan.summaryRanges.length,0);
+    assert.equal(plan.pressure,undefined);
+    f.frame.usage.tokens = 140000;
+    const applied = await f.runtime.projection(f.view);
+    assert.equal(applied.summaryRanges.length,1);
+    assert.ok(Math.abs(applied.pressure.scheduled - size) < 100);
+    assert.equal(f.calls,0);
+  }
+});
+
+test("ready work can cover a minimum without hiding optional headroom; agent mode excludes P1",async()=>{
+  const f=fixture({applicationMode:"agent",threshold:{mode:"tokens",tokens:150000}});
+  f.frame.usage={tokens:162000,contextWindow:204000};
+  f.frame.fileEntries[2].message.content="data".repeat(48000);
+  f.seed(7,10,1);
+  await f.runtime.submitCompression({id:"change",tags:"#3-6",replacementText:"keep the conclusion"},f.view);
+  const plan=await f.runtime.projection(f.view);
+  assert.equal(plan.summaryRanges.length,1);
+  assert.equal(plan.pressure.minimum,0);
+  assert.ok(Math.abs(plan.pressure.scheduled-48000)<100);
+  assert.ok(Math.abs(plan.pressure.recommended-14000)<100);
+  // A second render sees the committed replacement and the same old prompt usage.
+  const retry=await f.runtime.projection(f.view);
+  assert.equal(retry.pressure?.minimum ?? 0,0);
+  assert.equal(retry.residentTokens,plan.residentTokens);
+  assert.equal(f.calls,0);
+});
+
 test("direct replacement is queued, idempotent, persists without invented inference, and survives reopen", async () => {
   const f = fixture();
   const input = {
@@ -202,6 +237,17 @@ test("Force applies one background round in agent mode and refuses an oversized 
     blocked.runtime.projection(blocked.view),
     /Force-Compact/,
   );
+});
+
+test("P1 is editable by its reader, never a delegated compression source", async () => {
+  const f = fixture({applicationMode:"agent"});
+  f.seed(1, 6, 1);
+  let jobs = 0;
+  f.options.ports.createJob = () => { jobs++; throw Error("unnecessary generation"); };
+  await assert.rejects(f.runtime.delegateCompression({
+    id:"nested", tags:"Compaction:1", instructions:"summarize again",
+  }, f.view, { model:{provider:"local",id:"summary"} }), /replacementText/);
+  assert.equal(jobs, 0);
 });
 
 test("delegated compression works with background generation disabled and records real usage", async () => {

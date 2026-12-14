@@ -87,6 +87,48 @@ function setup({ entries = conversation(), usage } = {}) {
 
 const texts = (messages) => messages.map((entry) => entry.content[0].text);
 
+test("ready work stays visible below target across volume, age and reopen; pressure applies it once", async () => {
+  const entries = conversation();
+  entries[0].message.content[0].text = "payload".repeat(100);
+  const usage = { tokens: 80000, contextWindow: 272000 };
+  const { runtime, agentDir, view, storePath } = setup({ entries, usage });
+  writeConfig(agentDir, { enabled: true, threshold: { mode: "tokens", tokens: 200000 },
+    protectedTail: { steps: 1, tokens: 1 }, queueThresholdTokens: 1 });
+  await runtime.reduce([{ kind: "message", ordinal: 1 }], "user", view);
+  const project = async engine => texts(await engine.onContext(entries.map(e => e.message), view))[0];
+  for (let i = 0; i < 8; i++) {
+    const e = message("step" + i, entries.at(-1).id, "assistant", "answer");
+    e.message.stopReason = "stop";
+    entries.push(e);
+    assert.match(await project(runtime), /payload/);
+  }
+  await runtime.shutdown();
+  const next = new DynamiteRuntime({ agentDir, version: "0.1.0" });
+  assert.match(await project(next), /payload/);
+  usage.tokens = 200050;
+  assert.equal(await project(next), "[#1 omitted]");
+  assert.equal(await project(next), "[#1 omitted]");
+  assert.deepEqual(readRecords(storePath).filter(r => r.type === "cursor").map(r => r.lastTrigger.policyReason), ["pressure"]);
+  await next.shutdown();
+});
+
+test("unknown occupancy fallback ages by successful requests, never by repeated projections", async () => {
+  const entries = conversation();
+  entries[0].message.content[0].text = "payload".repeat(100);
+  const { runtime, view, storePath } = setup({entries});
+  await runtime.reduce([{kind:"message",ordinal:1}],"user",view);
+  const project = async () => texts(await runtime.onContext(entries.map(e=>e.message),view))[0];
+  for(let i=0;i<10;i++) assert.match(await project(),/payload/);
+  for(let i=0;i<6;i++){
+    const e=message("later"+i,entries.at(-1).id,"assistant","answer");
+    e.message.stopReason="stop";
+    entries.push(e);
+    await project();
+  }
+  assert.equal(await project(),"[#1 omitted]");
+  assert.equal(readRecords(storePath).find(r=>r.type==="cursor").lastTrigger.policyReason,"wait");
+});
+
 test("context hook tags every raw message with its ordinal", async () => {
 	const { view, runtime, entries } = setup();
 	const projected = await runtime.onContext(
