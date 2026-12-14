@@ -1,0 +1,5 @@
+# Embedded multiline literals in the public planner/reader exports must survive Windows checkouts.
+src/application-policy.ts text eol=lf
+src/context-retrieval.ts text eol=lf
+src/step-feedback.ts text eol=lf
+src/tool-pairs.ts text eol=lf

@@ -40,6 +40,8 @@ export function pressureFor(
 export type ApplicationInput = {
   /** Session, navigation, effective route, loadout and policy. */
   scope: string;
+  /** This request already loses its entire prefix independently of these edits. */
+  prefixInvalidated?: boolean;
   path: readonly string[];
   /** Identity of the last successful primary Assistant, not the number of hook calls. */
   success?: string;
@@ -175,8 +177,8 @@ export function createApplicationPlanner() {
     }
     // Wait and volume are fallbacks for missing occupancy, not expiry dates
     // for a warm prefix. Only an already affected suffix can ride for free.
-    const ride = advanced && rewrite !== undefined && earliestChange !== undefined &&
-      earliestChange >= rewrite && net > 0;
+    const ride = earliestChange !== undefined && net > 0 &&
+      (input.prefixInvalidated === true || (advanced && rewrite !== undefined && earliestChange >= rewrite));
     const unknown = !knownTokens && !knownPercent;
     const relief = knownTokens && coversCurrentDemand(target, tokens, net, waited);
     let reason: ApplicationDecision["reason"];
@@ -255,6 +257,8 @@ export function createRequestPlanner() {
     | undefined;
   return <M extends { role: string }>(input: {
     scope: string;
+    /** Independent host evidence, e.g. transition to a different model on this path. */
+    prefixInvalidated?: boolean;
     entries: readonly { entryId: string }[];
     evidence: { success?: string; route?: string; provenInput?: number; sample?: number };
     current: readonly M[];
@@ -347,6 +351,7 @@ export function createRequestPlanner() {
     if (confirmed) tokens = Math.max(resident, confirmed.estimate);
     const decision = decide({
       scope: JSON.stringify([scope, route]),
+      prefixInvalidated: input.prefixInvalidated,
       path,
       success: evidence.success,
       provenInput: advanced ? evidence.provenInput : undefined,
