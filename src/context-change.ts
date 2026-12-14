@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { pairProjection } from "./tool-pairs.ts";
 import { parseTags } from "./tags.ts";
 import { blockReadiness } from "./projection.ts";
 import { contentFingerprint } from "./compressor.ts";
@@ -89,6 +90,9 @@ export function resolveCompression(
       block.originalBlockIds.forEach((id) => selected.add(id));
     }
   }
+  if(snapshot.state.pairRecords.some(r=>r.id===input.id))throw Error("Compression identity reused");
+  const paired = pairProjection(snapshot).occupied;
+  if([...selected].some(id=>paired.has(id)))throw Error("Pair edit already owns this group");
   const parts = snapshot.visible.filter((e) => selected.has(e.entryId));
   const positions = parts.map((e) => snapshot.visible.indexOf(e));
   if (

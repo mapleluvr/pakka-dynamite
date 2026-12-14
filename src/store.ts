@@ -7,6 +7,7 @@
  * ancestor path, preserving branch semantics without a second session tree.
  */
 
+import { decodePairRecord, type PairRecord } from "./tool-pairs.ts";
 import { decodeArtifacts, type CompactionArtifacts } from "./artifacts.ts";
 
 export const DYNAMITE_DIR_NAME = "dynamite";
@@ -91,7 +92,7 @@ export type BlockRecord = {
 export type ReduceOperation = "queue" | "unqueue" | "apply";
 
 export type ReduceTargetRecord =
-	| { kind: "message"; entryId: string }
+	| { kind: "message"; entryId: string; callGroup?: string }
 	| { kind: "block"; blockId: number };
 
 export type ReduceRecord = {
@@ -110,6 +111,10 @@ export type ReduceRecord = {
 
 export type TriggerCause = "occupancy" | "reduce-threshold" | "flush" | "force";
 
+function isPolicyReason(value: unknown): value is NonNullable<NonNullable<CursorRecord["lastTrigger"]>["policyReason"]> {
+	return value === "volume" || value === "wait" || value === "ride" || value === "pressure" || value === "urgent";
+}
+
 export type CursorRecord = {
 	type: "cursor";
 	id: string;
@@ -120,12 +125,27 @@ export type CursorRecord = {
 	protectedTail: { steps: number; tokens: number };
 	lastTrigger?: {
 		cause: TriggerCause;
+		/** Optional refinement; keep the legacy trigger class readable by older stores. */
+		policyReason?: import("./application-policy.ts").ApplicationDecision["reason"];
 		tokensBefore: number;
 		appliedBlockIds: number[];
+		appliedPairIds?: string[];
 	};
 };
 
+/** A versioned display decision. The transport can still reject the plan. */
+export type PrefixRecord = {
+	type: "prefix";
+	id: string;
+	timestamp: string;
+	atHostEntryId: string | null;
+	additions: import("./step-feedback.ts").PrefixDecision[];
+	remove: string[];
+};
+
 export type StoreRecord =
+	| PrefixRecord
+	| PairRecord
 	| HeaderRecord
 	| RunRecord
 	| BlockRecord
@@ -133,6 +153,9 @@ export type StoreRecord =
 	| CursorRecord;
 
 export type StoreState = {
+	prefix: Map<string, import("./step-feedback.ts").PrefixDecision>;
+	pairRecords: PairRecord[];
+	appliedPairIds: Set<string>;
 	header?: HeaderRecord;
 	blocks: Map<number, BlockRecord>;
 	runs: RunRecord[];
@@ -213,7 +236,11 @@ function parseTarget(value: unknown): ReduceTargetRecord | undefined {
 	if (!raw) return undefined;
 	if (raw.kind === "message") {
 		const entryId = asString(raw.entryId);
-		return entryId === undefined ? undefined : { kind: "message", entryId };
+		if (entryId === undefined) return;
+		const proof = raw.callGroup;
+		if (proof === undefined) return {kind:"message", entryId};
+		if (typeof proof !== "string" || !/^[a-f0-9]{64}$/.test(proof)) return;
+		return {kind:"message", entryId, callGroup:proof};
 	}
 	if (raw.kind === "block") {
 		const blockId = asNumber(raw.blockId);
@@ -441,8 +468,10 @@ function parseCursor(raw: Record<string, unknown>): CursorRecord | undefined {
 				: [];
 			cursor.lastTrigger = {
 				cause,
+				...(isPolicyReason(trigger.policyReason) ? {policyReason:trigger.policyReason} : {}),
 				tokensBefore: asNumber(trigger.tokensBefore) ?? 0,
 				appliedBlockIds: applied,
+				...(Array.isArray(trigger.appliedPairIds) && trigger.appliedPairIds.every(id=>typeof id==="string"&&/^[a-f0-9]{64}$/.test(id)) ? {appliedPairIds:trigger.appliedPairIds} : {}),
 			};
 		}
 	}
@@ -457,6 +486,20 @@ function parseCursor(raw: Record<string, unknown>): CursorRecord | undefined {
 export function decodeRecord(value: unknown): StoreRecord | undefined {
 	const raw = fields(value);
 	if (!raw) return undefined;
+	if (raw.type === "pair-edit") return decodePairRecord(raw);
+	if (raw.type === "prefix") {
+		if (!validRecordFields(raw) || !Array.isArray(raw.additions) || !Array.isArray(raw.remove)) return;
+		const additions: PrefixRecord["additions"] = [];
+		for (const value of raw.additions) {
+			const item = fields(value);
+			if (!item || typeof item.entryId !== "string" || !item.entryId ||
+				typeof item.version !== "string" || !/^[a-f0-9]{64}$/.test(item.version) ||
+				typeof item.hint !== "string" || /[\r\n]/.test(item.hint)) return;
+			additions.push({ entryId: item.entryId, version: item.version, hint: item.hint });
+		}
+		return { type: "prefix", id: raw.id as string, timestamp: raw.timestamp as string,
+			atHostEntryId: raw.atHostEntryId as string | null, additions, remove: [...raw.remove] };
+	}
 	if (!validRecordFields(raw)) return undefined;
 	if (raw.type === "block" && raw.artifacts !== undefined) {
 		try { decodeArtifacts(raw.artifacts, [...raw.originalBlockIds as string[], ...(raw.contextEntryIds as string[] | undefined ?? [])]); }
@@ -492,6 +535,7 @@ function validRecordFields(raw: Record<string, unknown>): boolean {
 		return raw.schemaVersion === STORE_SCHEMA_VERSION && typeof raw.cwd === "string" && string(raw.sessionFile) && !!plugin && string(plugin.name) && string(plugin.version) && optional("parentSession", string);
 	}
 	if (raw.atHostEntryId !== null && !string(raw.atHostEntryId)) return false;
+	if (raw.type === "prefix") return strings(raw.remove) && Array.isArray(raw.additions);
 	if (raw.type === "block" && raw.change !== undefined) {
 		const change = fields(raw.change);
 		if (!change || !string(change.id) || !string(change.digest) || !strings(change.residualEntryIds) || (change.reason !== undefined && typeof change.reason !== "string")) return false;
@@ -518,7 +562,7 @@ function validRecordFields(raw: Record<string, unknown>): boolean {
 	if (raw.type === "cursor") {
 		const tail = fields(raw.protectedTail), trigger = fields(raw.lastTrigger);
 		return integer(raw.compressedThroughStep ?? raw.compressedThroughTurn) && !!tail && integer(tail.steps ?? tail.turns) && number(tail.tokens) &&
-			(raw.lastTrigger === undefined || (!!trigger && ["flush", "occupancy", "reduce-threshold", "force"].includes(trigger.cause as string) && number(trigger.tokensBefore) && Array.isArray(trigger.appliedBlockIds) && trigger.appliedBlockIds.every(blockId)));
+			(raw.lastTrigger === undefined || (!!trigger && (trigger.policyReason === undefined || isPolicyReason(trigger.policyReason)) && ["flush", "occupancy", "reduce-threshold", "force"].includes(trigger.cause as string) && number(trigger.tokensBefore) && Array.isArray(trigger.appliedBlockIds) && trigger.appliedBlockIds.every(blockId) && (trigger.appliedPairIds === undefined || (strings(trigger.appliedPairIds) && (trigger.appliedPairIds as string[]).every(id=>/^[a-f0-9]{64}$/.test(id))))));
 	}
 	return false;
 }
@@ -565,6 +609,8 @@ export function foldRecords(
 	ancestors: ReadonlySet<string> | null,
 ): StoreState {
 	const state: StoreState = {
+		prefix: new Map(),
+		pairRecords: [], appliedPairIds: new Set(),
 		blocks: new Map(),
 		runs: [],
 		pending: [],
@@ -581,6 +627,15 @@ export function foldRecords(
 		}
 		if (!isOnPath(record, ancestors)) {
 			state.offPath += 1;
+			continue;
+		}
+		if (record.type === "prefix") {
+			for (const id of record.remove) state.prefix.delete(id);
+			for (const row of record.additions) state.prefix.set(row.entryId, row);
+			continue;
+		}
+		if (record.type === "pair-edit") {
+			state.pairRecords.push(record);
 			continue;
 		}
 		if (record.type === "block") {
@@ -610,23 +665,29 @@ export function foldRecords(
 		}
 		if (record.type === "cursor") {
 			state.cursor = record;
-			for (const blockId of record.lastTrigger?.appliedBlockIds ?? []) {
-				const block = state.blocks.get(blockId);
-				if (block?.change) {
-					const ids = new Set(block.originalBlockIds);
-					for (const prior of state.blocks.values()) {
-						if (prior.blockId !== blockId && prior.originalBlockIds.some(id => ids.has(id))) {
-							state.retiredBlockIds.add(prior.blockId);
-							state.committedBlockIds.delete(prior.blockId);
-						}
-					}
-				}
-				if (!state.retiredBlockIds.has(blockId)) state.committedBlockIds.add(blockId);
-			}
+			for (const key of record.lastTrigger?.appliedPairIds ?? []) state.appliedPairIds.add(key);
+			commitBlockIds(state, record.lastTrigger?.appliedBlockIds ?? []);
 		}
 	}
 
 	return state;
+}
+
+/** Same retirement rules for folding durable cursors and previewing a candidate. */
+export function commitBlockIds(state: StoreState, blockIds: readonly number[]): void {
+	for (const blockId of blockIds) {
+		const block = state.blocks.get(blockId);
+		if (block?.change) {
+			const ids = new Set(block.originalBlockIds);
+			for (const prior of state.blocks.values()) {
+				if (prior.blockId !== blockId && prior.originalBlockIds.some(id => ids.has(id))) {
+					state.retiredBlockIds.add(prior.blockId);
+					state.committedBlockIds.delete(prior.blockId);
+				}
+			}
+		}
+		if (!state.retiredBlockIds.has(blockId)) state.committedBlockIds.add(blockId);
+	}
 }
 
 /** Sum of usage over every run, including rejected/failed/superseded ones. */

@@ -27,6 +27,13 @@ export type RuntimeFrame = {
 	}[];
 	protectedBoundaryIds?: readonly string[];
 	usage?: ContextUsageLike;
+	/** Bound to this route and lifecycle. Usage can describe just the preceding prompt. */
+	planning?: {
+		route: string;
+		promptOnly: boolean;
+		trustUsage?: import("./step-feedback.ts").FeedbackOptions["trustUsage"];
+		countText?: import("./step-feedback.ts").FeedbackOptions["countText"];
+	};
 	/** Host estimate of the prepared source request, including its unbilled tail. */
 	requestTokens?: number;
 	artifacts: { key: string; version: string; records: readonly unknown[] };
@@ -128,6 +135,13 @@ export type ProjectionResult = {
 	basis: unknown;
 	artifactVersion: string;
 	entryPatches: EntryPatch[];
+	/** Optional annotation allowance below the configured Force line. */
+	maxHintChars?: number;
+	pressure?: import("./application-policy.ts").PressureReview;
+	targetReview?: import("./application-policy.ts").TargetReview;
+	residentTokens?: number;
 	/** A missing text deletes a reduced range without resurrecting its sources. */
 	summaryRanges: SummaryRange[];
+	/** Atomic spent interactions override their ordinary native fallback patches. */
+	spentCalls?: import("./step-feedback.ts").SpentCallRange[];
 };

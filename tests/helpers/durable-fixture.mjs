@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { listenHttp } from "./listen-http.mjs";
 import { cp, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHost } from "@pakka/agent";
@@ -82,7 +83,7 @@ export async function fixture(name, respond) {
 			response.destroy(error);
 		});
 	});
-	await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+	await listenHttp(server);
 	const endpoint = `http://127.0.0.1:${server.address().port}/v1`;
 	let host;
 	const f = {

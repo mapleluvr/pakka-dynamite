@@ -11,6 +11,22 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./application-policy": {
+      "types": "./dist/src/application-policy.d.ts",
+      "import": "./dist/src/application-policy.js"
+    },
+    "./context-retrieval": {
+      "types": "./dist/src/context-retrieval.d.ts",
+      "import": "./dist/src/context-retrieval.js"
+    },
+    "./tool-pairs": {
+      "types": "./dist/src/tool-pairs.d.ts",
+      "import": "./dist/src/tool-pairs.js"
+    },
+    "./step-feedback": {
+      "types": "./dist/src/step-feedback.d.ts",
+      "import": "./dist/src/step-feedback.js"
+    },
     "./webui": {
       "types": "./dist/webui.d.ts",
       "import": "./dist/webui.js"

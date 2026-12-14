@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { listenHttp } from "./listen-http.mjs";
 import { mkdtemp, mkdir, writeFile, cp, appendFile } from "node:fs/promises";
 import { readConversationText } from "./native-storage.mjs";
 import { tmpdir } from "node:os";
@@ -46,19 +47,18 @@ export async function fixture(name, reply = () => ({ text: "MAIN-ANSWER" })) {
 				created: 1,
 				model: payload.model,
 			};
-			const delta = answer.tool
+			const calls = answer.tools ?? (answer.tool ? [answer] : []);
+			const delta = calls.length
 				? {
-						tool_calls: [
-							{
-								index: 0,
-								id: "call-" + requests.length,
-								type: "function",
-								function: {
-									name: answer.tool,
-									arguments: JSON.stringify(answer.args ?? {}),
-								},
+						tool_calls: calls.map((call, index) => ({
+							index,
+							id: "call-" + requests.length + (index ? "-" + index : ""),
+							type: "function",
+							function: {
+								name: call.tool,
+								arguments: JSON.stringify(call.args ?? {}),
 							},
-						],
+						})),
 					}
 				: { content: answer.text };
 			response.writeHead(200, { "content-type": "text/event-stream" });
@@ -74,7 +74,7 @@ export async function fixture(name, reply = () => ({ text: "MAIN-ANSWER" })) {
 						{
 							index: 0,
 							delta: {},
-							finish_reason: answer.finishReason ?? (answer.tool ? "tool_calls" : "stop"),
+							finish_reason: answer.finishReason ?? (calls.length ? "tool_calls" : "stop"),
 						},
 					],
 					...(answer.usage === null
@@ -95,7 +95,7 @@ export async function fixture(name, reply = () => ({ text: "MAIN-ANSWER" })) {
 			response.destroy(e);
 		});
 	});
-	await new Promise((r) => server.listen(0, "127.0.0.1", r));
+	await listenHttp(server);
 	const endpoint = `http://127.0.0.1:${server.address().port}/v1`;
 	let host;
 	return {

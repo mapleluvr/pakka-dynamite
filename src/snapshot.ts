@@ -35,6 +35,7 @@ import {
 	type ProjectionState,
 	type VisibleEntry,
 } from "./projection.ts";
+import { queueTokenWeights } from "./step-feedback.ts";
 import { type QueueItemState, surveyQueue } from "./queue.ts";
 import {
 	type BlockRecord,
@@ -44,6 +45,8 @@ import {
 	type SessionIdentityInput,
 	type StoreState,
 } from "./store.ts";
+
+import { pairProjection } from "./tool-pairs.ts";
 
 export type Snapshot = {
 	identity: SessionIdentityInput;
@@ -268,6 +271,7 @@ export function projectionState(snapshot: Snapshot): ProjectionState {
 		committedBlocks: projectionBlocks(committedBlocks(snapshot)),
 		reducedBlocks: appliedBlockIds(snapshot),
 		reducedEntries: appliedEntryIds(snapshot),
+		callMarks: snapshot.state.applied,
 	};
 }
 
@@ -277,9 +281,11 @@ export function projectionState(snapshot: Snapshot): ProjectionState {
  * later block can never overtake an earlier one.
  */
 export function candidates(snapshot: Snapshot): BlockRecord[] {
+	const paired = pairProjection(snapshot).occupied;
 	const all = sourceOrderedBlocks([...snapshot.state.blocks.values()], snapshot.visible);
 	const result: BlockRecord[] = [];
 	for (const block of all) {
+		if (block.originalBlockIds.some(id=>paired.has(id))) continue;
 		if (snapshot.state.committedBlockIds.has(block.blockId) || snapshot.state.retiredBlockIds.has(block.blockId)) continue;
 		// Late background candidates cannot reclaim an Agent-owned source range.
 		if (!block.change && [...snapshot.state.committedBlockIds].some(id => {
@@ -319,7 +325,8 @@ export function surveyFor(
 		protectedIds: snapshot.protectedIds,
 		boundaryIds: snapshot.boundaryIds,
 		coveredIds: covered,
-		tokensByEntry: snapshot.tokensByEntry,
+		tokensByEntry: queueTokenWeights(snapshot.alignmentEntries, snapshot.state,
+			snapshot.protectedIds, covered, snapshot.tokensByEntry),
 		availableBlockIds: available,
 		reducedBlockIds: appliedBlockIds(snapshot),
 	});

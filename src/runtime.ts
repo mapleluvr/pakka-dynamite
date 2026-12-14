@@ -10,7 +10,10 @@
  */
 
 import { type DynamiteConfig, normalizeConfig } from "./config.ts";
-import { estimateTokens } from "./tokenizer.ts";
+import { pairView, pairProjection, type PairSubmission, type PairReceipt } from "./tool-pairs.ts";
+import { createRequestPlanner } from "./application-policy.ts";
+import { spentCallRanges, requestEvidence, planReduction, type ReductionReceipt } from "./step-feedback.ts";
+import { estimateMessageTokens, estimateTokens, weightedText } from "./tokenizer.ts";
 import { changeReceipt, resolveCompression, submissionDigest, type CompressionSubmission, type CompressionReceipt } from "./context-change.ts";
 import {
 	compressWindow,
@@ -27,7 +30,7 @@ import {
 	type ProjectionOutcome,
 } from "./projection.ts";
 import type { ContextCompilation } from "./context-compiler.ts";
-import { evaluateTrigger, type QueueTarget, selectTriggerTargets } from "./queue.ts";
+import { type QueueTarget, selectTriggerTargets } from "./queue.ts";
 import {
 	activeCoverageBlocks,
 	appliedCommittedBlocks,
@@ -41,12 +44,14 @@ import {
 } from "./snapshot.ts";
 import {
 	type BlockRecord,
+	commitBlockIds,
 	modelTimeline,
 	newRecordId,
 	type ReduceRecord,
 	type RunRecord,
 	type StoreRecord,
 	type TriggerCause,
+	type CursorRecord,
 	totalUsage,
 } from "./store.ts";
 import { makeSummarizer } from "./summarizer.ts";
@@ -60,7 +65,7 @@ import type {
 	ProjectionResult,
 } from "./ports.ts";
 export type { HostBase, HostView } from "./ports.ts";
-import type { TagTarget } from "./tags.ts";
+import { parseTags, type TagTarget } from "./tags.ts";
 import {
 	contextStepsBefore,
 	selectCompressionWindows,
@@ -71,11 +76,7 @@ import {
 
 export type NotifyLevel = "info" | "warning" | "error";
 
-export type QueueResult = {
-	/** Queued targets with the label the user/model used. */
-	accepted: { label: string; target: QueueTarget }[];
-	rejected: { label: string; reason: string }[];
-};
+export type QueueResult = ReductionReceipt;
 
 export type CompressionModelAttempt = {
 	model: { provider: string; id: string };
@@ -169,6 +170,7 @@ const WINDOW_RETRY_COOLDOWN_MS = 10 * 60_000;
 const COMPRESSION_TIMEOUT_MS = 5 * 60_000;
 
 export class DynamiteRuntime {
+	readonly #planner = createRequestPlanner();
 	readonly #notifications = new Map<string, number>();
 	readonly #delegates = new Map<string, Promise<CompressionReceipt>>();
 	readonly #base: HostBase;
@@ -226,17 +228,12 @@ export class DynamiteRuntime {
 			throw new Error("request does not match session entries; projection rejected");
 		}
 		const survey = surveyFor(snapshot, committedBlocks(snapshot));
-		const decision = evaluateTrigger({
-			usage: snapshot.frame.usage,
-			occupancy: config.threshold,
-			queuedTokens: survey.queuedTokens,
-			queueThresholdTokens: config.queueThresholdTokens,
-		});
+		const decision = this.#plan(snapshot, config, survey, first, messages);
 
 		let projected = first.messages;
 		let current = snapshot;
-		if (decision.trigger) {
-			const committed = await this.#commitTrigger(view, snapshot, decision.cause, survey);
+		if (decision.apply) {
+			const committed = await this.#commitTrigger(view, snapshot, decision.cause, survey, decision.reason);
 			if (committed.changed) {
 				// Re-project so the triggering request already carries the substitution.
 				current = await this.#afterTrigger(view, config, snapshot, committed.artifactVersion!);
@@ -269,19 +266,68 @@ export class DynamiteRuntime {
 				summaryRanges: [],
 			};
 		const survey = surveyFor(snapshot, committedBlocks(snapshot));
-		const decision = evaluateTrigger({
-			usage: snapshot.frame.usage,
-			occupancy: config.threshold,
-			queuedTokens: survey.queuedTokens,
-			queueThresholdTokens: config.queueThresholdTokens,
-		});
-		if (decision.trigger) {
-			const committed = await this.#commitTrigger(view, snapshot, decision.cause, survey);
+		const decision = this.#plan(snapshot, config, survey);
+		if (decision.apply) {
+			const committed = await this.#commitTrigger(view, snapshot, decision.cause, survey, decision.reason);
 			if (committed.changed)
 				snapshot = await this.#afterTrigger(view, config, snapshot, committed.artifactVersion!);
 		}
+		const ordinary = snapshot;
 		snapshot = await this.#forceRequest(view, snapshot, config);
-		return this.#makeProjection(snapshot);
+		const plan = await this.#makeProjection(snapshot);
+		if (snapshot === ordinary) {
+			plan.pressure = decision.pressure;
+			plan.targetReview = decision.targetReview;
+			plan.residentTokens = decision.residentTokens;
+		}
+		if (config.forceThresholdPercentage !== null && snapshot.frame.usage?.contextWindow) {
+			// Reserve one estimated token per added ASCII character; hints never cause a Force trigger.
+			const limit = snapshot.frame.usage.contextWindow * config.forceThresholdPercentage / 100;
+			plan.maxHintChars = Math.max(0, Math.ceil(limit) - 1 - this.#requestEstimate(snapshot));
+		}
+		return plan;
+	}
+
+	/** Persist only display decisions, never a claim about delivery by the transport. */
+	async preparePrefix(
+		view: HostView, snapshot: Snapshot, additions: import("./step-feedback.ts").PrefixDecision[], remove: string[],
+	): Promise<unknown> {
+		const version = await this.#write(snapshot, [{
+			type: "prefix", id: newRecordId(), atHostEntryId: snapshot.leafId,
+			timestamp: this.#now(), additions, remove,
+		}]);
+		const current = await this.#afterTrigger(view, this.config(view), snapshot, version);
+		this.#stop.signal.throwIfAborted();
+		return current.frame.basis;
+	}
+
+	/** Project the very same selected operations that a normal trigger can commit. */
+	#plan(snapshot: Snapshot, config: DynamiteConfig, survey: ReturnType<typeof surveyFor>, first?: ProjectionOutcome, messages?: MessageLike[]) {
+		const {frame,state} = snapshot;
+		const blocks = this.#readyCandidates(snapshot);
+		const targets = selectTriggerTargets(survey.items);
+		const pairIds = pairProjection(snapshot).ready;
+		const raw = messages ?? snapshot.alignmentEntries.flatMap(e=>e.messages);
+		const current = first ?? this.#projectOnce(snapshot,raw);
+		let after = current;
+		if (blocks.length || targets.length || pairIds.length) {
+			const preview = {
+				...state, applied:[...state.applied,...targets],
+				appliedPairIds:new Set([...snapshot.state.appliedPairIds,...pairIds]),
+				committedBlockIds:new Set(state.committedBlockIds), retiredBlockIds:new Set(state.retiredBlockIds),
+			};
+			commitBlockIds(preview,blocks.map(b=>b.blockId));
+			after = this.#projectOnce({...snapshot,state:preview},raw);
+		}
+		if (!current.aligned || !after.aligned) throw Error("Planning projection is not aligned");
+		return this.#planner({
+			scope:JSON.stringify([snapshot.path,frame.lifecycle,frame.planning?.route,config.applicationMode]),
+			entries:snapshot.visible, evidence:requestEvidence(snapshot.visible,frame.planning?.trustUsage),
+			current: current.messages, after: after.messages, weight: estimateMessageTokens,
+			materialText: weightedText, countText: frame.planning?.countText,
+			usage:frame.usage,promptOnly:frame.planning?.promptOnly,
+			config,blocks,targets,pairIds,queued:survey.queuedTokens,
+		});
 	}
 
 	#requestEstimate(snapshot: Snapshot): number {
@@ -318,13 +364,15 @@ export class DynamiteRuntime {
 		);
 		const summaryRanges = await this.#summaryRanges(snapshot, applied);
 		const covered = coveredEntryIds(applied);
+		const spentCalls = [...spentCallRanges(snapshot.alignmentEntries, snapshot.state.applied, snapshot.protectedIds, covered),
+			...pairProjection(snapshot).ranges];
 		const entryPatches: ProjectionResult["entryPatches"] = [];
 		for (const entry of snapshot.visible) {
 			if (entry.boundary || covered.has(entry.entryId) || entry.ordinal === undefined) continue;
 			const projected = project({
 				messages: entry.messages,
 				visible: [entry],
-				state: { ...state, committedBlocks: [] },
+				state: { ...state, committedBlocks: [], callMarks: undefined },
 				protectedIds: snapshot.protectedIds,
 				boundaryIds: snapshot.boundaryIds,
 			});
@@ -339,6 +387,7 @@ export class DynamiteRuntime {
 			basis: snapshot.frame.basis,
 			artifactVersion: snapshot.frame.artifacts.version,
 			entryPatches,
+			...(spentCalls.length ? {spentCalls} : {}),
 			summaryRanges,
 		};
 	}
@@ -465,6 +514,8 @@ export class DynamiteRuntime {
 			if (prior.change!.digest !== digest) throw Error("Compression identity reused for different instructions");
 			return changeReceipt(prior, snapshot);
 		}
+		if (parseTags(input.tags).targets.some(target => target.kind === "block"))
+			throw Error("P1 requires Agent replacementText or ctx_reduce; delegate only explicit raw sources");
 		if (this.#delegates.has(input.id)) throw Error("Compression operation already running; inspect its receipt");
 		if (snapshot.state.runs.some(run => run.planId === input.id)) throw Error("Compression attempt already recorded; recover its original work");
 		if (this.#inFlight.has(snapshot.path)) throw Error("Compression batch already active; retry after it settles");
@@ -512,6 +563,19 @@ export class DynamiteRuntime {
 		return active;
 	}
 
+	async editPairs(input:PairSubmission,view:HostView):Promise<PairReceipt> {
+		const submitted=structuredClone(input);
+		const snapshot=await this.#snapshot(view,this.config(view));
+		if(this.#delegates.has(submitted.id)||snapshot.state.runs.some(r=>r.planId===submitted.id))throw Error("Compression identity reused");
+		const {receipt,record}=pairView(snapshot).submit(submitted,this.#now());
+		if(record)await this.#write(snapshot,[record]);
+		return receipt;
+	}
+
+	async pairReceipt(id:string,view:HostView) {
+		return pairView(await this.#snapshot(view,this.config(view))).receipt(id);
+	}
+
 	// ------------------------------------------------------------------- reduce
 
 	/** Queues reduce targets coming from `/ctx-reduce` or the model-side tool. */
@@ -523,7 +587,8 @@ export class DynamiteRuntime {
 	): Promise<QueueResult> {
 		const snapshot = await this.#snapshot(view, this.config(view));
 		const covered = coveredEntryIds(projectionBlocks(appliedCommittedBlocks(snapshot)));
-		const accepted: QueueResult["accepted"] = [];
+		const paired = pairProjection(snapshot).occupied;
+		const candidates: QueueResult["accepted"] = [];
 		const rejected: QueueResult["rejected"] = [];
 
 		for (const target of targets) {
@@ -538,6 +603,8 @@ export class DynamiteRuntime {
 						label,
 						reason: "host summary boundary (/tree navigation or a compaction entry) is never reduced",
 					});
+				else if (paired.has(entryId))
+					rejected.push({label,reason:"owned by a Tool Pair edit; use ctx_compress to edit it"});
 				else if (covered.has(entryId))
 					rejected.push({
 						label,
@@ -545,18 +612,20 @@ export class DynamiteRuntime {
 					});
 				// Inside the protected tail the target is accepted but does not count
 				// (docs/ctx-runtime-model.md §4): it becomes actionable once it ages out.
-				else accepted.push({ label, target: { kind: "message", entryId } });
+				else candidates.push({ label, target: { kind: "message", entryId } });
 				continue;
 			}
 			const label = `Compaction:${target.blockId}`;
 			if (snapshot.state.blocks.has(target.blockId))
-				accepted.push({
+				candidates.push({
 					label,
 					target: { kind: "block", blockId: target.blockId },
 				});
 			else rejected.push({ label, reason: "unknown compaction block" });
 		}
 
+		const receipt = planReduction(candidates, rejected, snapshot.state, snapshot.protectedIds, snapshot.alignmentEntries);
+		const { accepted } = receipt;
 		if (accepted.length > 0) {
 			const record: ReduceRecord = {
 				type: "reduce",
@@ -571,7 +640,7 @@ export class DynamiteRuntime {
 			await this.#write(snapshot, [record]);
 		}
 
-		return { accepted, rejected };
+		return receipt;
 	}
 
 	// ------------------------------------------------------------- compression
@@ -1135,7 +1204,7 @@ export class DynamiteRuntime {
 
 	/**
 	 * `/ctx-flush`: one standard trigger, applied immediately instead of waiting for
-	 * an occupancy or queue limit. It therefore also applies a queued reduce on its
+	 * a pressure trigger or compatible rewrite. It also applies a queued reduce on its
 	 * own; it only refuses when there is nothing at all to apply.
 	 */
 	async flush(view: HostView): Promise<FlushResult> {
@@ -1144,7 +1213,8 @@ export class DynamiteRuntime {
 		const ready = this.#readyCandidates(snapshot);
 		const survey = surveyFor(snapshot, committedBlocks(snapshot));
 		const applicable = survey.items.filter((item) => item.countable).length;
-		if (ready.length === 0 && applicable === 0) {
+		const pairCount = pairProjection(snapshot).ready.length;
+		if (ready.length === 0 && applicable === 0 && !pairCount) {
 			return {
 				ok: false,
 				message:
@@ -1154,6 +1224,7 @@ export class DynamiteRuntime {
 		const committed = await this.#commitTrigger(view, snapshot, "flush", survey);
 		if (!committed.changed) return { ok: false, message: "nothing to apply" };
 		const parts: string[] = [];
+		if (pairCount) parts.push(`applied ${pairCount} Tool Pair edit(s)`);
 		if (ready.length > 0)
 			parts.push(`committed ${ready.map((block) => `Compaction:${block.blockId}`).join(", ")}`);
 		if (committed.reducedTargets.length > 0)
@@ -1192,7 +1263,7 @@ export class DynamiteRuntime {
 		const lastTrigger = snapshot.state.cursor?.lastTrigger;
 		if (lastTrigger) {
 			lines.push(
-				`last trigger: ${lastTrigger.cause} · blocks ${lastTrigger.appliedBlockIds.length} · tokensBefore ${lastTrigger.tokensBefore}`,
+				`last trigger: ${lastTrigger.policyReason ?? lastTrigger.cause} · blocks ${lastTrigger.appliedBlockIds.length} · tokensBefore ${lastTrigger.tokensBefore}`,
 			);
 		}
 		lines.push(`models: ${formatTimeline(snapshot.state.runs)}`);
@@ -1470,6 +1541,7 @@ export class DynamiteRuntime {
 			visible: snapshot.visible,
 			alignmentEntries: snapshot.alignmentEntries,
 			state: projectionState(snapshot),
+			edited: pairProjection(snapshot).ranges,
 			protectedIds: snapshot.protectedIds,
 			boundaryIds: snapshot.boundaryIds,
 		});
@@ -1530,6 +1602,7 @@ export class DynamiteRuntime {
 		snapshot: Snapshot,
 		cause: TriggerCause,
 		survey: ReturnType<typeof surveyFor>,
+		policyReason?: NonNullable<CursorRecord["lastTrigger"]>["policyReason"],
 	): Promise<{
 		changed: boolean;
 		reducedTargets: QueueTarget[];
@@ -1538,7 +1611,8 @@ export class DynamiteRuntime {
 	}> {
 		const ready = this.#readyCandidates(snapshot, cause === "force");
 		const reduceTargets = selectTriggerTargets(survey.items);
-		if (ready.length === 0 && reduceTargets.length === 0) {
+		const appliedPairIds = pairProjection(snapshot).ready;
+		if (ready.length === 0 && reduceTargets.length === 0 && !appliedPairIds.length) {
 			return { changed: false, reducedTargets: [], blockIds: [] };
 		}
 
@@ -1570,8 +1644,10 @@ export class DynamiteRuntime {
 			protectedTail: { ...this.config(view).protectedTail },
 			lastTrigger: {
 				cause,
+				...(policyReason ? {policyReason} : {}),
 				tokensBefore: snapshot.frame.usage?.tokens ?? 0,
 				appliedBlockIds: ready.map((block) => block.blockId),
+				...(appliedPairIds.length ? {appliedPairIds} : {}),
 			},
 		});
 
