@@ -887,14 +887,16 @@ export type ReductionReceipt = {
   argumentsRetained?: string[];
 };
 
-/** Called after host-specific validation and before appending a queue record. */
+/**
+ * Called after host-specific validation and before appending a queue record.
+ * @param reasoningSteps Host-attested retained reasoning for otherwise small, complete steps.
+ */
 export function planReduction(
   candidates: Item[],
   rejected: ReductionReceipt["rejected"],
   state: { pending: readonly Target[]; applied: readonly Target[] },
   protectedIds: ReadonlySet<string>,
   entries?: readonly Entry[],
-  /** Hosts may attest retained reasoning for otherwise small, complete steps. */
   reasoningSteps?: ReadonlySet<string>,
 ): ReductionReceipt {
   const key = (t: Target) => (t.kind === "message" ? "m:" + t.entryId : "b:" + t.blockId);
