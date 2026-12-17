@@ -205,6 +205,27 @@ test("an accepted input from a different loadout never seeds the current capacit
   assert.equal(run(6, "B", "y", 90000).steps, 5);
 });
 
+test("a known full-prefix break can ride on the first target-model request; a scope reset alone cannot", () => {
+  const plan = createRequestPlanner();
+  const current = [{ role: "user", content: "abc" }];
+  const input = {
+    scope: "A", entries: [{ entryId: "m" }], evidence: {}, current, after: [],
+    weight: m => m.content.length, usage: { contextWindow: 100000 },
+    config: { threshold: { mode: "percentage", percentage: 65 }, queueThresholdTokens: 30000 },
+    blocks: [], targets: [{ kind: "message", entryId: "m" }], queued: 3,
+  };
+  assert.equal(plan(input).apply, false);
+  assert.equal(plan({ ...input, scope: "new-settings" }).apply, false);
+  const cold = { ...input, scope: "B", prefixInvalidated: true };
+  assert.equal(plan({ ...cold, after: current }).apply, false);
+  assert.equal(plan({ ...cold, after: [{ role: "user", content: "longer" }] }).apply, false);
+  const decision = plan(cold);
+  assert.equal(decision.reason, "ride");
+  assert.equal(decision.residentTokens, 0);
+  assert.equal(decision.earliestChange, 0);
+  assert.equal(plan({ ...input, scope: "B" }).apply, false);
+});
+
 test("a changed timestamp or plugin-private details cannot manufacture a prefix ride", () => {
   const plan = createRequestPlanner();
   const run = (i, content) =>
