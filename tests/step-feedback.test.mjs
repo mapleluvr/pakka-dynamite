@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as api from "../index.ts";
+import { spentCallRanges } from "../src/step-feedback.ts";
 
 const entry = (ordinal, message) => ({ ordinal, entryId: "e" + ordinal, messages: [message] });
 const start = entry(1, { role: "user", content: "inspect" });
@@ -112,6 +113,46 @@ test("parallel calls have independent sizes; output alone is never a reduction r
   assert.match(only.get("e3"), /assistant #2 output 9500/);
   assert.doesNotMatch(only.get("e3"), /args |review/);
   assert.equal(api.createStepFeedback()(request(entries, { maxHintChars: 3 })).size, 0);
+});
+
+test("review only the remainder of explicit result marks; hide other exclusions and recheck the tail", () => {
+  const entries = append(pluginBatch());
+  const materials = {
+    results: new Set(["e3", "e5"]),
+    steps: new Map([["e2", { arguments: 8900, reasoning: 1100, pair: true, selective: true }]]),
+  };
+  const opts = { materials, hidden: new Set(["e5"]), pending: new Set(["e3"]) };
+  const hints = (overrides = {}) =>
+    [...api.createStepFeedback()(request(entries, { ...opts, ...overrides })).values()].join();
+  const shown = hints();
+  assert.match(shown, /review group #2:/);
+  assert.match(shown, /8900 args.*1100 reasoning.*results marked.*ctx_reduce.*ctx_compress.*resultTag 5.*Reasoning:2/);
+  assert.doesNotMatch(shown, /review group #2-/);
+  assert.doesNotMatch(hints({ showTokenHints: false }), /8900|1100/);
+  for (const id of ["e2", "e3", "e5"])
+    assert.doesNotMatch(hints({ protectedIds: new Set([id]) }), /review group/);
+  assert.doesNotMatch(hints({ pending: new Set(["e2", "e3"]) }), /review group/);
+  materials.results.delete("e5");
+  assert.doesNotMatch(hints(), /review group/);
+  assert.match(hints({ hidden: new Set() }), /review group #2,#5:/);
+  assert.doesNotMatch(hints({ hidden: new Set(), materials: undefined }), /review group/);
+});
+
+test("an attested small step may fold with a source proof; an old plain mark never gains one", () => {
+  const entries = [start, tools(2, ["a"], 300), result(3, "a")];
+  const items = entries.slice(1).map((e) => ({
+    label: "#" + e.ordinal, target: { kind: "message", entryId: e.entryId },
+  }));
+  const mark = (ids) => api.planReduction(items, [], { pending: [], applied: [] }, new Set(), entries, ids)
+    .accepted.map((a) => a.target);
+  const ordinary = mark(), signed = mark(new Set(["e2"]));
+  assert.equal(ordinary[0].callGroup, undefined);
+  assert.ok(signed[0].callGroup);
+  const fold = (state) => spentCallRanges(entries, state, new Set(), new Set()).length;
+  assert.equal(fold(ordinary), 0);
+  assert.equal(fold(signed), 1);
+  entries[2].messages[0].content[0].text += " changed";
+  assert.equal(fold(signed), 0);
 });
 
 test("no group recommendation for partial, ambiguous, failed, multimodal or pending calls", () => {

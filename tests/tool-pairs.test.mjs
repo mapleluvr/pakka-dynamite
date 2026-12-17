@@ -55,6 +55,36 @@ function setup() {
   }
   return { s, view, queue, apply };
 }
+test("opt-in result overlays: parallel editing preserves explicit pending and applied reductions", () => {
+  const { s, view, queue, apply } = setup();
+  const first = { kind: "message", entryId: "e2" };
+  s.state.applied.push(first);
+  assert.deepEqual(queue([patch], "old"), ["rejected"]);
+  s.composeResults = true;
+  s.state.pending.push({ kind: "message", entryId: "e3" });
+  for (const resultTag of [2, 3]) {
+    const change = { key: "/result", value: "bring back" };
+    assert.deepEqual(queue([{ ...patch, resultTag, changes: [change] }], "blocked" + resultTag), ["rejected"]);
+  }
+  assert.deepEqual(queue([patch]), ["queued"]);
+  apply();
+  const payload = () => JSON.parse(view().ranges[0].summary.split("\n")[1]);
+  assert.deepEqual(payload().pairs.map((p) => p.result), ["<dynamite-holder>", "foo-id"]);
+  s.state.applied.push(s.state.pending.pop());
+  assert.deepEqual(queue([{ ...patch, changes: [{ key: "/call/b", value: "later" }] }], "later"), ["queued"]);
+  apply();
+  const { pairs } = payload();
+  assert.deepEqual(pairs.map((p) => p.result), ["<dynamite-holder>", "<dynamite-holder>"]);
+  assert.deepEqual(pairs.map((p) => p.call.a), ["long", "notes"]);
+  assert.equal(pairs[1].call.b, "later");
+  assert.equal(originalField(s.visible, 3, "/result").text, "foo-id");
+  s.state.pending.push({ kind: "message", entryId: "e1" });
+  assert.equal(view().ranges.length, 0);
+  s.state.pending = [];
+  s.state.blocks.set(7, { originalBlockIds: ["e2"], change: { id: "reserved" } });
+  assert.equal(view().ranges.length, 0);
+});
+
 const patch = {
   resultTag: 3,
   mode: "patch",

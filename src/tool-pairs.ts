@@ -50,6 +50,8 @@ export type PairRecord = {
 };
 type Target = { kind: "message"; entryId: string } | { kind: "block"; blockId: number };
 type PairSnapshot = {
+  /** Opt in only if applied result reductions remain authoritative over the entire edited history. */
+  composeResults?: boolean;
   leafId: string | null;
   alignmentEntries: readonly ToolEntry[];
   visibleIds: ReadonlySet<string>;
@@ -296,12 +298,15 @@ function foldPairs(snapshot: PairSnapshot, wanted?: ReadonlySet<number>) {
   const { state, protectedIds } = snapshot;
   const blocked = new Set<string>(),
     occupied = new Set<string>();
-  for (const t of [...state.pending, ...state.applied]) if (t.kind === "message") blocked.add(t.entryId);
+  const marks = (targets: Target[]) => targets.flatMap((t) => t.kind === "message" ? [t.entryId] : []);
+  const omitted = new Set(marks(state.applied));
+  const reserved = new Set([...omitted, ...marks(state.pending)]);
   for (const [id, b] of state.blocks)
     if (!state.retiredBlockIds?.has(id) && (b.change || state.committedBlockIds.has(id)))
       for (const source of b.originalBlockIds) blocked.add(source);
   const groups = [...interactions(snapshot.alignmentEntries, wanted)].filter((g) =>
-    g.ids.every((id) => snapshot.visibleIds.has(id) && !blocked.has(id)),
+    g.ids.every((id, i) => snapshot.visibleIds.has(id) && !blocked.has(id) &&
+      (!reserved.has(id) || (i > 0 && snapshot.composeResults))),
   );
   const byTag = new Map<number, Interaction>();
   for (const g of groups) for (const p of g.pairs) byTag.set(p.resultTag, g);
@@ -350,10 +355,13 @@ function foldPairs(snapshot: PairSnapshot, wanted?: ReadonlySet<number>) {
   }
   for (const g of groups) {
     if (g.ids.some((id) => protectedIds.has(id)) || !g.pairs.some((p) => current.has(p.resultTag))) continue;
-    const pairs = g.pairs.map(({ original, ...p }) => ({
+    // Overlay in result order, independent of the order in which operations
+    // were submitted. Keep the underlying Pair version stable for replay.
+    const pairs = g.pairs.map(({ original, ...p }, i) => ({
       ...p,
       edited: current.has(p.resultTag),
       ...(current.get(p.resultTag) ?? original),
+      ...(omitted.has(g.ids[i + 1]) ? { result: holder, omitted: true } : {}),
     }));
     ranges.push({
       sourceEntryIds: g.ids,
@@ -390,9 +398,15 @@ function foldPairs(snapshot: PairSnapshot, wanted?: ReadonlySet<number>) {
         if (!g || pending.has(resultTag) || g.pairs.some((p) => p.name === "ctx_reduce"))
           throw Error("unavailable, conflicting or unsupported interaction");
         if (Buffer.byteLength(JSON.stringify(edit)) > 65536) throw Error("edit budget exceeded");
-        const original = g.pairs.find((p) => p.resultTag === resultTag)!.original;
+        const index = g.pairs.findIndex((p) => p.resultTag === resultTag);
+        const original = g.pairs[index].original;
         const basis = current.get(resultTag) ?? original;
         const after = project(basis, edit);
+        if (reserved.has(g.ids[index + 1])) {
+          if (edit.changes.some((c) => c.key === "/result" && "value" in c))
+            throw Error("result already marked");
+          after.result = basis.result;
+        }
         if (hash(basis) === hash(after)) throw Error("no change");
         const projection = JSON.stringify(compact(original, after));
         if (projection === "null" || Buffer.byteLength(projection) > 131072)
