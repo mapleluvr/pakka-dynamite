@@ -467,7 +467,14 @@ function delayed(before: Batch, after: Batch, trust: FeedbackOptions["trustUsage
   return `[step #${before.ordinal} +${growth} tok; output ${a.output}; results ${tags} ~${results}]`;
 }
 
-type Notice = { at: number; picks: number[]; group: boolean; body: string; pressure?: string };
+type Notice = {
+  at: number;
+  picks: number[];
+  group: boolean;
+  additionalGroups: number[][];
+  body: string;
+  pressure?: string;
+};
 type GroupHint = {
   picks: number[];
   tokens: number;
@@ -659,16 +666,16 @@ function review(
     return cleanup ? { ...baseline, demand: 0, phase: undefined } : baseline;
   const elapsed = previous ? step - previous.at : Infinity;
   const prior = previous?.notice;
+  const stillWhole = (ids: number[]) => picks.some((p) => p.group && p.picks.length === ids.length &&
+    p.picks.every((i, k) => i === ids[k] && available(i)));
   // Protection applies to the targets, not the receipt carrying the hint.
   const valid =
     prior &&
     elapsed < 3 &&
     !hidden?.has(entries[prior.at].entryId) &&
     !pending?.has(entries[prior.at].entryId) &&
-    (prior.group
-      ? picks.some((p) => p.group && p.picks.length === prior.picks.length &&
-          p.picks.every((i, k) => i === prior.picks[k] && available(i)))
-      : prior.picks.every((i) => eligible.has(i))) &&
+    (prior.group ? stillWhole(prior.picks) : prior.picks.every((i) => eligible.has(i))) &&
+    prior.additionalGroups.every(stillWhole) &&
     (prior.pressure ? prior.pressure === JSON.stringify(evidence) : !!level);
   const retained = previous && {
     ...previous,
@@ -740,10 +747,22 @@ function review(
           "sweep " + pressure.recommended,
         ]
       : [];
-  const yieldHint =
-    amounts && selected.length ? "est. save ~" + selected.reduce((n, p) => n + p.tokens, 0) : "";
+  const savings = selected.reduce((n, p) => n + p.tokens, 0);
+  const yieldHint = amounts && selected.length ? "est. save ~" + savings : "";
+  // Keep the primary action intact. Never join adjacent groups into a single tag range.
+  const additional: GroupHint[] = [];
+  let needed = demand - savings;
+  if (cleanup) for (const pick of ranked) {
+    if (needed <= 0 || additional.length === 2) break;
+    if (!pick.group || pick === first) continue;
+    additional.push(pick);
+    needed -= pick.tokens;
+  }
+  const alternatives = additional.map(p =>
+    labels(p.picks.map(i => "#" + entries[i].ordinal)) + (amounts ? " (~" + p.tokens + ")" : ""));
+  const extra = alternatives.length ? "also inspect whole groups separately: " + alternatives.join("; ") : "";
   const urgency = cleanup ? cleanup.phase + " cleanup" : demand ? "pressure" : severity;
-  const body = [urgency, ...details, burden, yieldHint, advice]
+  const body = [urgency, ...details, burden, yieldHint, advice, extra]
     .filter(Boolean)
     .join("; ");
   return {
@@ -753,6 +772,7 @@ function review(
       at,
       picks: targets,
       group: !!group,
+      additionalGroups: additional.map(p => p.picks),
       body: subject + ": " + body,
       pressure: evidence && JSON.stringify(evidence),
     },

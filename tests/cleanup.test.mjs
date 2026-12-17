@@ -60,6 +60,29 @@ test("cleanup guidance escalates on a new result, distinguishes the goal from re
   assert.doesNotMatch(render(view(236000,10),{remind:false}),/review/);
 });
 
+test("a large remaining gap surfaces additional independent whole groups, without widening or stale picks", () => {
+  let entries = [];
+  for (const size of [5000,12000,8000,17000,13000,1]) {
+    entries = batch(entries);
+    entries.at(-2).messages[0].content[0].arguments = { path: "x".repeat(size) };
+  }
+  const render = createStepFeedback();
+  const show = extra => render({ entries, scope:"groups", remind:true, cleanup:view(232000,0),
+    protectedIds:new Set(["e8"]), ...extra }).get("e12") ?? "";
+  const hint = show({});
+  assert.match(hint,/review group #1-2:.*also inspect whole groups separately: #9-10 .*; #3-4 /);
+  assert.doesNotMatch(hint, /#5-6|#7-8/);
+  assert.equal(show({}),hint);
+  assert.doesNotMatch(show({pending:new Set(["e10"])}), /#9-10/);
+  for (const cleanup of [view(190000,0),view(232000,99999)]) {
+    const shown = createStepFeedback()({entries,scope:"small",remind:true,cleanup}).get("e12");
+    assert.doesNotMatch(shown,/also inspect/);
+  }
+  const quiet = show({showTokenHints:false});
+  assert.match(quiet,/also inspect whole groups separately: #9-10; #3-4/);
+  assert.doesNotMatch(quiet,/~|tok|args/);
+});
+
 test("resume and missing carriers cannot consume the next cleanup notice", () => {
   const f = createStepFeedback();
   const render = entries => f({entries,scope:"b",remind:true,resume:true,cleanup:view(232000,0)});
