@@ -1,6 +1,6 @@
 /** Tool feedback and request-local reductions. No host or tokenizer dependency. */
 import { createHash } from "node:crypto";
-import type { PressureReview, TargetReview } from "./application-policy.js";
+import type { CleanupReview, PressureReview, TargetReview } from "./application-policy.js";
 
 type Message = {
   role: string;
@@ -94,6 +94,8 @@ export type FeedbackRequest = FeedbackOptions & {
   protectedIds?: ReadonlySet<string>;
   /** Optional estimate of the full effective material projection (including summaries). */
   residentTokens?: number;
+  /** When supplied, preparation replaces legacy pressure hints, never scheduling. */
+  cleanup?: CleanupReview;
   pressure?: PressureReview;
   targetReview?: TargetReview;
   /** A host may start observing an existing conversation without announcing old stock. */
@@ -535,7 +537,8 @@ type ReviewClock = {
   stock: number;
   level: number;
   nextOld: number;
-  minimum: number;
+  demand: number;
+  phase?: CleanupReview["phase"];
   notice?: Notice;
 };
 
@@ -643,12 +646,17 @@ function review(
   previous?: ReviewClock,
 ): ReviewClock | undefined {
   if (!request.remind) return;
-  const { entries, hidden, pending, pressure } = request;
+  const { entries, hidden, pending } = request;
+  const pressure = request.cleanup ? undefined : request.pressure;
+  const cleanup = request.cleanup?.phase !== "normal" && request.cleanup?.remaining ? request.cleanup : undefined;
+  const evidence = cleanup ?? pressure;
   const { step, last, level, stock, picks, eligible, available } = inventory(request, rows, calls);
-  const minimum = pressure?.minimum ?? 0;
-  const baseline = { at: step, stock, level, minimum, nextOld: previous?.nextOld ?? 0 };
+  const demand = cleanup?.remaining ?? pressure?.minimum ?? 0;
+  const baseline = { at: step, stock, level, demand, phase: cleanup?.phase, nextOld: previous?.nextOld ?? 0 };
   // Do not replay historical reminders on an initial host render after reopening.
-  if (!previous && request.resume && last >= 0 && (level || minimum)) return baseline;
+  // A cleanup phase needs a fresh receipt before we can count it as announced.
+  if (!previous && request.resume && last >= 0 && (level || demand))
+    return cleanup ? { ...baseline, demand: 0, phase: undefined } : baseline;
   const elapsed = previous ? step - previous.at : Infinity;
   const prior = previous?.notice;
   // Protection applies to the targets, not the receipt carrying the hint.
@@ -661,17 +669,18 @@ function review(
       ? picks.some((p) => p.group && p.picks.length === prior.picks.length &&
           p.picks.every((i, k) => i === prior.picks[k] && available(i)))
       : prior.picks.every((i) => eligible.has(i))) &&
-    (prior.pressure ? prior.pressure === JSON.stringify(pressure) : !!level);
+    (prior.pressure ? prior.pressure === JSON.stringify(evidence) : !!level);
   const retained = previous && {
     ...previous,
-    minimum: minimum ? previous.minimum : 0,
+    demand: demand ? previous.demand : 0,
+    phase: cleanup && previous.phase,
     notice: valid ? prior : undefined,
   };
-  if (!level && !minimum) return previous && previous.level ? baseline : undefined;
+  if (!level && !demand) return previous && previous.level ? baseline : undefined;
   const pressureDue =
-    minimum > 0 &&
-    (!previous?.minimum ||
-      (elapsed >= 3 && minimum - previous.minimum >= Math.max(REVIEW_MIN, previous.minimum * 0.25)));
+    demand > 0 &&
+    (!previous?.demand || (cleanup?.phase === "critical" && previous.phase !== "critical") ||
+      (elapsed >= 3 && demand - previous.demand >= Math.max(REVIEW_MIN, previous.demand * 0.25)));
   if (previous && !pressureDue) {
     // One meaningful improvement buys grace. Repeated tiny marks cannot renew it forever.
     if (previous.stock - stock >= Math.max(REVIEW_MIN, previous.stock / 4)) return baseline;
@@ -679,7 +688,7 @@ function review(
     if (!level || elapsed < 2 || (level <= previous.level && (elapsed < 3 || !grew))) return retained;
   }
 
-  if (at === undefined || (!picks.length && !minimum)) return retained;
+  if (at === undefined || (!picks.length && !demand)) return retained;
 
   // Rotate one age slot; use the other slots for yield. A group is a single actionable unit.
   const old = picks.find((p) => p.picks[0] >= baseline.nextOld) ?? picks[0];
@@ -711,8 +720,15 @@ function review(
   const severity = ["", "gentle", "firm", "urgent"][level];
   const amounts = request.showTokenHints !== false;
   const burden = stock && amounts ? "~" + stock + " reviewable" : "";
-  const details =
-    pressure && amounts
+  const details = cleanup
+    ? [
+        ...(amounts ? [
+          `now ~${cleanup.current}, trigger ${cleanup.trigger}, goal ${cleanup.goal}`,
+          `net ready ${cleanup.ready}, still seek ~${cleanup.remaining} at ${cleanup.current > cleanup.trigger ? "current size" : "trigger"}`,
+        ] : []),
+        "review completed work across stages; queue spent material together; preserve needed evidence",
+      ]
+    : pressure && amounts
       ? [
           (pressure.steps ? "in " + pressure.steps + " steps" : "now") +
             " ~" +
@@ -720,13 +736,14 @@ function review(
             " / " +
             pressure.target,
           "scheduled " + pressure.scheduled,
-          "minimum " + minimum,
+          "minimum " + pressure.minimum,
           "sweep " + pressure.recommended,
         ]
       : [];
   const yieldHint =
     amounts && selected.length ? "est. save ~" + selected.reduce((n, p) => n + p.tokens, 0) : "";
-  const body = [minimum ? "pressure" : severity, ...details, burden, yieldHint, advice]
+  const urgency = cleanup ? cleanup.phase + " cleanup" : demand ? "pressure" : severity;
+  const body = [urgency, ...details, burden, yieldHint, advice]
     .filter(Boolean)
     .join("; ");
   return {
@@ -737,7 +754,7 @@ function review(
       picks: targets,
       group: !!group,
       body: subject + ": " + body,
-      pressure: pressure && JSON.stringify(pressure),
+      pressure: evidence && JSON.stringify(evidence),
     },
   };
 }
@@ -1005,4 +1022,4 @@ export function reductionText(result: ReductionReceipt, invalid: readonly string
 }
 
 export const REDUCE_GUIDANCE =
-  'Batch spent tags with other work, e.g. ctx_reduce({"tags":"#12,15-17"}). Keep current instructions, open errors and needed evidence. args #N/K measures call K in assistant #N; output covers the whole response. Sizes (~ estimated) guide review. Under pressure, minimum is the remaining gap; sweep includes it. To release arguments, mark #N and ALL paired result tags only when the entire group is spent. Eligible items leave at a trigger; protected ones wait.';
+  'Batch spent tags with other work, e.g. ctx_reduce({"tags":"#12,15-17"}). Keep current instructions, open errors and needed evidence. args #N/K measures call K in assistant #N; output covers the whole response. Sizes (~ estimated) guide review. Review finished stages for a substantial batch when prompted; any remaining estimate already credits ready work. To release arguments, mark #N and ALL paired result tags only when the entire group is spent. Eligible items leave at a trigger; protected ones wait.';
