@@ -138,7 +138,7 @@ test("review only the remainder of explicit result marks; hide other exclusions 
   assert.doesNotMatch(hints({ hidden: new Set(), materials: undefined }), /review group/);
 });
 
-test("an attested small step may fold with a source proof; an old plain mark never gains one", () => {
+test("explicitly spent small calls fold without metering; source, result and protection still matter", () => {
   const entries = [start, tools(2, ["a"], 300), result(3, "a")];
   const items = entries.slice(1).map((e) => ({
     label: "#" + e.ordinal, target: { kind: "message", entryId: e.entryId },
@@ -146,11 +146,12 @@ test("an attested small step may fold with a source proof; an old plain mark nev
   const mark = (ids) => api.planReduction(items, [], { pending: [], applied: [] }, new Set(), entries, ids)
     .accepted.map((a) => a.target);
   const ordinary = mark(), signed = mark(new Set(["e2"]));
-  assert.equal(ordinary[0].callGroup, undefined);
-  assert.ok(signed[0].callGroup);
-  const fold = (state) => spentCallRanges(entries, state, new Set(), new Set()).length;
-  assert.equal(fold(ordinary), 0);
-  assert.equal(fold(signed), 1);
+  assert.ok(ordinary[0].callGroup);
+  assert.deepEqual(ordinary, signed);
+  const fold = (state, protectedIds = []) => spentCallRanges(entries, state, new Set(protectedIds), new Set()).length;
+  assert.equal(fold(ordinary.slice(0, 1)), 0);
+  assert.equal(fold(ordinary, ["e3"]), 0);
+  assert.equal(fold(ordinary), 1);
   entries[2].messages[0].content[0].text += " changed";
   assert.equal(fold(signed), 0);
 });

@@ -82,7 +82,24 @@ test("opt-in result overlays: parallel editing preserves explicit pending and ap
   assert.equal(view().ranges.length, 0);
   s.state.pending = [];
   s.state.blocks.set(7, { originalBlockIds: ["e2"], change: { id: "reserved" } });
+  assert.equal(view().ranges.length, 1);
+  assert.deepEqual(queue([replace], "reserved-edit"), ["rejected"]);
+});
+
+test("a queued full replacement reserves edits without exposing raw arguments before adoption", () => {
+  const { s, view, queue, apply } = setup();
+  queue([patch]);
+  assert.equal(view().pendingIds.size, 3);
+  apply();
+  const old = view().ranges;
+  assert.equal(old.length, 1);
+  s.state.blocks.set(7, { originalBlockIds: ["e1","e2","e3"], change: { id: "next" } });
+  assert.deepEqual(view().ranges, old);
+  assert.equal(view().pendingIds.size, 0);
+  assert.deepEqual(queue([replace], "new"), ["rejected"]);
+  s.state.committedBlockIds.add(7);
   assert.equal(view().ranges.length, 0);
+  assert.equal(view().receipt("op").edits[0].state, "superseded");
 });
 
 const patch = {

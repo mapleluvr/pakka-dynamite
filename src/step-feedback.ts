@@ -131,9 +131,9 @@ type Group = {
   foldable: boolean;
 };
 
-// A compact transcript costs more than a small native call. Use a stable
-// serialized-byte floor independent of the current display settings/model.
-const MIN_GROUP_BYTES = 1024;
+// Use a stable cutoff for size hints and the two historical proof encodings.
+// Explicit whole-step reductions have no argument size floor.
+const LARGE_GROUP_BYTES = 1024;
 const management = new Set(["ctx_reduce", "ctx_compress", "ctx_search", "ctx_expand"]);
 
 function textOnly(message: Message): boolean {
@@ -232,7 +232,7 @@ function serializedArguments(g: Group) {
     if (!management.has(call.name)) bytes += Buffer.byteLength(json);
     values.push(json);
   }
-  return { values, large: bytes >= MIN_GROUP_BYTES };
+  return { values, large: bytes >= LARGE_GROUP_BYTES };
 }
 
 function argumentSizes(g: Group, encode?: FeedbackOptions["countText"]) {
@@ -926,7 +926,7 @@ export type ReductionReceipt = {
 
 /**
  * Called after host-specific validation and before appending a queue record.
- * @param reasoningSteps Host-attested retained reasoning for otherwise small, complete steps.
+ * Explicit whole marks work at every size. Keep the old optional argument for host compatibility.
  */
 export function planReduction(
   candidates: Item[],
@@ -934,7 +934,7 @@ export function planReduction(
   state: { pending: readonly Target[]; applied: readonly Target[] },
   protectedIds: ReadonlySet<string>,
   entries?: readonly Entry[],
-  reasoningSteps?: ReadonlySet<string>,
+  _reasoningSteps?: ReadonlySet<string>,
 ): ReductionReceipt {
   const key = (t: Target) => (t.kind === "message" ? "m:" + t.entryId : "b:" + t.blockId);
   const queued = new Set(state.pending.map(key)),
@@ -968,8 +968,8 @@ export function planReduction(
       const target = fresh.get(entries[g.start].entryId);
       if (!target || !g.foldable) continue;
       const args = serializedArguments(g);
-      if (!args || (!args.large && (!reasoningSteps?.has(target.entryId) ||
-          g.calls.some((c) => management.has(c.name))))) continue;
+      if (!args) continue;
+      // Preserve both historical proof formats, including attested compact calls.
       const members = groupEntries(entries, g);
       target.callGroup = groupDigest(members, !args.large);
       const missing = members

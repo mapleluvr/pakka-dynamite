@@ -6,6 +6,71 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as api from "../index.ts";
 
+test("a host can budget a source preview while retaining every document association in the index", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    const index = api.createContextIndex(db);
+    const sources = Array.from({length:300}, (_,i) => "id" + i);
+    const doc = { id:"b", version:"a", kind:"p1", text:"large-phase", resident:false, sourceEntryIds:sources };
+    const documents = [doc, ...sources.map(id => ({ ...doc, id:"entry:"+id, text:"raw", kind:"raw", sourceEntryIds:[id] }))];
+    const data = { scope:"s", revision:"s", documents, complete:true };
+    index.update(data);
+    const query = {query:"large-phase",mode:"exact"};
+    const result = api.createContextReader(index, {...data,sourceRefLimit:2}, []).search({...query,tokenLimit:512});
+    const hit = result.hits[0];
+    assert.equal(hit.sourceCount, 300);
+    assert.deepEqual(hit.sourceEntryIds, ["id0","id299"]);
+    assert.deepEqual(hit.sourceRefs.map(r => r.entryId), hit.sourceEntryIds);
+    assert.equal(result.sourceGroups.length,2);
+    assert(result.tokenCount <= 512);
+    assert.equal(api.createContextReader(index,data,[]).search(query).hits[0].sourceRefs.length, 300);
+  } finally { db.close(); }
+});
+
+test("an addressed read needs only its authorized document, without a search database", () => {
+  const lookups = [];
+  const source = {
+    scope:"s",
+    entries:[{entryId:"a",ordinal:1,messages:[]}, {entryId:"b",ordinal:9,messages:[]}],
+    document(id) {
+      lookups.push(id);
+      if (id === "entry:b") return { version:"v9", text:"raw evidence" };
+    },
+  };
+  const page = api.expandContext({tag:9,limit:3}, source);
+  assert.deepEqual(lookups, ["entry:b"]);
+  assert.equal(page.text, "raw");
+  assert.equal(api.expandContext({id:page.id,version:page.version,offset:page.nextOffset},source).text," evidence");
+  assert.throws(() => api.expandContext({tag:1},source), /available/);
+  assert.throws(() => api.expandContext({tag:5},source), /tag/);
+  source.entries[0].messages.push({ role:"assistant", stopReason:"toolUse",
+    content:[{type:"toolCall",id:"c",name:"read",arguments:{path:"source.ts"}}] });
+  source.entries[1].messages.push({ role:"toolResult", toolCallId:"c", toolName:"read", isError:false, content:"ok" });
+  const field = api.expandContext({tag:9,key:"/call/path",limit:6},source);
+  assert.equal(field.text,"source");
+  const next = {id:field.id,version:field.version,offset:field.nextOffset};
+  assert.equal(api.expandContext(next,source).text,".ts");
+  source.entries[0].messages[0].content[0].arguments.path = "changed.ts";
+  assert.throws(() => api.expandContext(next,source), /Field version/);
+});
+
+test("current tag and fixed-version reads page directly before the search index reaches the source", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    const index = api.createContextIndex(db);
+    const doc = { id:"entry:last", version:"v", kind:"raw", sourceEntryIds:["last"], text:"first🌊last", resident:false };
+    const data = { scope:"session", revision:"s", documents:[doc], complete:true };
+    const reader = api.createContextReader(index, data, [{entryId:"last", ordinal:3056, messages:[]}]);
+    const page = reader.expand({tag:3056,limit:6});
+    assert.equal(page.text, "first");
+    const target = { id:page.id, version:page.version };
+    assert.equal(reader.expand({...target,offset:page.nextOffset}).text, "🌊last");
+    assert.throws(() => reader.expand({...target,offset:6}), /Unicode/);
+    assert.throws(() => reader.expand({...target,version:"other"}), /version/);
+    assert.throws(() => reader.expand({tag:3056,tokenLimit:1}), /budget/);
+  } finally { db.close(); }
+});
+
 test("disk index resumes partial coverage across connection close and finds an exact middle marker in a large source", () => {
   const dir=mkdtempSync(join(tmpdir(),"dynamite-index-reopen-"));
   let db;

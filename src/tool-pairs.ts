@@ -285,7 +285,7 @@ export function originalField(entries: readonly ToolEntry[], tag: number, key: s
  * previous effective pair every time, including immediately before projection. */
 export function pairProjection(snapshot: PairSnapshot) {
   if (!snapshot.state.pairRecords.length)
-    return { ready: [] as string[], occupied: new Set<string>(), ranges: [] as SpentCallRange[] };
+    return { ready: [] as string[], occupied: new Set<string>(), pendingIds: new Set<string>(), ranges: [] as SpentCallRange[] };
   const wanted = new Set(
     snapshot.state.pairRecords.flatMap((r) => r.items.flatMap((i) => ("reason" in i ? [] : [i.resultTag]))),
   );
@@ -297,15 +297,21 @@ export function pairView(snapshot: PairSnapshot) {
 function foldPairs(snapshot: PairSnapshot, wanted?: ReadonlySet<number>) {
   const { state, protectedIds } = snapshot;
   const blocked = new Set<string>(),
-    occupied = new Set<string>();
+    occupied = new Set<string>(),
+    pendingIds = new Set<string>(),
+    claimed = new Set<string>();
   const marks = (targets: Target[]) => targets.flatMap((t) => t.kind === "message" ? [t.entryId] : []);
   const omitted = new Set(marks(state.applied));
   const reserved = new Set([...omitted, ...marks(state.pending)]);
-  for (const [id, b] of state.blocks)
-    if (!state.retiredBlockIds?.has(id) && (b.change || state.committedBlockIds.has(id)))
-      for (const source of b.originalBlockIds) blocked.add(source);
+  // Reservation prevents new edits. Only adoption replaces the live Pair.
+  for (const [id, b] of state.blocks) {
+    if (state.retiredBlockIds?.has(id)) continue;
+    const committed = state.committedBlockIds.has(id);
+    if (committed || b.change) for (const source of b.originalBlockIds)
+      (committed ? blocked : claimed).add(source);
+  }
   const groups = [...interactions(snapshot.alignmentEntries, wanted)].filter((g) =>
-    g.ids.every((id, i) => snapshot.visibleIds.has(id) && !blocked.has(id) &&
+    g.ids.every((id, i) => snapshot.visibleIds.has(id) &&
       (!reserved.has(id) || (i > 0 && snapshot.composeResults))),
   );
   const byTag = new Map<number, Interaction>();
@@ -337,6 +343,13 @@ function foldPairs(snapshot: PairSnapshot, wanted?: ReadonlySet<number>) {
       } catch {
         continue;
       }
+      if (group.ids.some(id => blocked.has(id))) {
+        if (state.appliedPairIds.has(key)) {
+          current.set(resultTag, next);
+          status.state = "superseded";
+        }
+        continue;
+      }
       for (const id of group.ids) occupied.add(id);
       if (state.appliedPairIds.has(key)) {
         const prior = latest.get(resultTag);
@@ -347,6 +360,7 @@ function foldPairs(snapshot: PairSnapshot, wanted?: ReadonlySet<number>) {
       } else {
         status.state = "queued";
         pending.add(resultTag);
+        for (const id of group.ids) pendingIds.add(id);
         if (group.ids.some((id) => protectedIds.has(id))) status.reason = "protected";
         else ready.push(key);
       }
@@ -354,7 +368,7 @@ function foldPairs(snapshot: PairSnapshot, wanted?: ReadonlySet<number>) {
     receipts.set(record.id, { id: record.id, edits });
   }
   for (const g of groups) {
-    if (g.ids.some((id) => protectedIds.has(id)) || !g.pairs.some((p) => current.has(p.resultTag))) continue;
+    if (g.ids.some((id) => blocked.has(id) || protectedIds.has(id)) || !g.pairs.some((p) => current.has(p.resultTag))) continue;
     // Overlay in result order, independent of the order in which operations
     // were submitted. Keep the underlying Pair version stable for replay.
     const pairs = g.pairs.map(({ original, ...p }, i) => ({
@@ -395,7 +409,8 @@ function foldPairs(snapshot: PairSnapshot, wanted?: ReadonlySet<number>) {
       try {
         if (edits.filter((e) => e.resultTag === resultTag).length > 1) throw Error("duplicate resultTag");
         const g = byTag.get(resultTag);
-        if (!g || pending.has(resultTag) || g.pairs.some((p) => p.name === "ctx_reduce"))
+        if (!g || pending.has(resultTag) || g.ids.some(id => blocked.has(id) || claimed.has(id)) ||
+            g.pairs.some((p) => p.name === "ctx_reduce"))
           throw Error("unavailable, conflicting or unsupported interaction");
         if (Buffer.byteLength(JSON.stringify(edit)) > 65536) throw Error("edit budget exceeded");
         const index = g.pairs.findIndex((p) => p.resultTag === resultTag);
@@ -443,5 +458,5 @@ function foldPairs(snapshot: PairSnapshot, wanted?: ReadonlySet<number>) {
     };
     return { record, receipt };
   }
-  return { ready, ranges, occupied, submit, receipt: (id: string) => receipts.get(id) };
+  return { ready, ranges, occupied, pendingIds, submit, receipt: (id: string) => receipts.get(id) };
 }
