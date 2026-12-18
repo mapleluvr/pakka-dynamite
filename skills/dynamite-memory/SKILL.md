@@ -11,7 +11,7 @@ description: Use Dynamite context tools to resume work, recover original evidenc
 
 1. 用 `ctx_search` 搜索路径、标识符、错误原句或中文关键词。普通模式为词法检索；精确文字用 `mode: "exact"`。概念改述找不到时，换用具体标识或来源线索。
 2. 检查 `complete`（索引覆盖）和 `scanComplete`（本次候选扫描）。有 `cursor` 时带原查询参数续查；若游标随回填或会话更新而失效，重新发起查询。索引未覆盖时读 `indexing.remainingDocuments`，按 `indexing.action` 去掉 cursor 查询新视图。未完成的空结果不能证明来源不存在。
-3. 命中原文时，把 hit 的 `id`、`version` 和 `readHint` 中的 `offset`、`tokenLimit` 传给 `ctx_expand`。预算按整个工具 JSON 计算，`estimated` 标注估算；可按 `estimatedEnd` 判断范围、调整预算。已知当前编号可用 `ctx_expand({"tag":25,"tokenLimit":512})`。命中派生产物时，这组字段展开的是产物本身；要核对事实，从 `hit.sourceRefs` 选一条引用，把它的 `id`、`version` 传给 `ctx_expand`，从原文开头读。原文和产物各有自己的 UTF-16 坐标。沿 `nextOffset` 续读；若索引尚未覆盖下一段（`complete: false` 且偏移未推进），等回填后再读。
+3. 命中原文时，把 hit 的 `id`、`version` 和 `readHint` 中的 `offset`、`tokenLimit` 传给 `ctx_expand`。预算按整个工具 JSON 计算，`estimated` 标注估算；可按 `estimatedEnd` 判断范围、调整预算。已知当前编号可用 `ctx_expand({"tag":25,"tokenLimit":512})`。命中派生产物时，这组字段展开的是产物本身；要核对事实，从 `hit.sourceRefs` 选一条引用，把它的 `id`、`version` 传给 `ctx_expand`，从原文开头读。原文和产物各有自己的 UTF-16 坐标。沿 `nextOffset` 续读。已知编号或固定版本时可直接回读当前可用的材料，无需等搜索索引回填。
 4. 区分原文、P1 摘要、P2 图、P3 注释和 P4 线索。同源结果是同一来源的多种表示。`resident` 标记请求驻留；派生 hit 的 `sourceStatus` 表示生成时的来源版本现在是否仍匹配。`sourceRefs` 指向当前可定位的原文版本：若为 `stale`，不可把今天读到的内容当作生成时的原文。即使版本匹配，也要用后续事实判断结论是否仍适用。Book 通过已有 Book 工具按自身权限读取。
 
 ## 管理实际上下文

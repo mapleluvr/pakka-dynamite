@@ -48,7 +48,7 @@
 - 仍需图表 ID 时只标记用完的 #22。等 #21 的说明、全部参数与两份结果都用完，再提交剩余编号。可以分次标记；`arguments retained` 表示配对结果尚未标齐。若一次提齐，用 `#21-22,#24`，不要连带选择 #23。
 - 全组应用后，请求可用一条历史记录表示：`[completed tools #21: 2:catalog -> #22; 1:graph_form -> #24; arguments and results omitted; original in session]`。它只记录工具与来源对应关系，不带参数或返回正文。要核对参数，用工具名或已知内容通过 `ctx_search` 定位原文，再按命中版本 `ctx_expand`；请求替换不会再次执行插件。
 
-只有已完成、连续、唯一配对且结果明确成功的纯文本调用组才可这样移出；普通工具参数合计至少 1024 **UTF-8 字节**，这是避免替换短调用的独立门槛。每项均须离开保护区，且来源仍匹配、没有摘要覆盖。部分标记时，已应用的正文仍按项移出，保留原生配对及完整参数。队列只在全组可移出时才计入参数权重。含 `ctx_reduce` 回执的混合组可手动标齐；`ctx_compress`、`ctx_search`、`ctx_expand` 参与的组沿用各自处理。
+只有已完成、连续、唯一配对且结果明确成功的纯文本调用组才可这样移出；Agent 或用户明确标齐整组后，小参数调用也可以折叠。参数体积影响计量和推荐优先级。每项均须离开保护区，且来源仍匹配、没有摘要覆盖。部分标记时，已应用的正文仍按项移出，保留原生配对及完整参数。队列只在全组可移出时才计入参数权重。含 `ctx_reduce` 回执的混合组可手动标齐；`ctx_compress`、`ctx_search`、`ctx_expand` 参与的组沿用各自处理。
 
 ### 计量和提醒如何启用
 
@@ -134,7 +134,7 @@ Force 使用本轮投影文本估计与最近实际输入用量的保守开销�
 
 `service.search({query, mode, limit, maxChars, tokenLimit, cursor, includeResident, kinds, role})` 返回命中附近片段、固定版本、来源关系和 UTF-16 回读坐标。`sourceGroups` 按来源关联本页命中；同源产物不作独立事实计数。`service.expand({id, version, offset, limit, tokenLimit})` 返回有界正文与 nextOffset。Agent 的 `ctx_search` 公开 `query`、`mode`、`limit`、`maxChars`、`tokenLimit`、`cursor` 和 `includeResident`；`kinds`、`role` 是服务端过滤参数。对 P1–P4 命中，展开 hit 本身会读到派生文字。要核对它的依据，从 `hit.sourceRefs` 选择原文引用，仅将其 `id`、`version` 传入 `ctx_expand`，用原文自己的坐标继续阅读。版本或索引视图变化使旧游标失效时，以原查询重新定位。
 
-从 `hit.readHint` 选起点和预算，把 `id`、`version`、`readHint.offset`、`readHint.tokenLimit` 传给 `ctx_expand`。预计终点 `estimatedEnd` 仅用于规划；接着读请改用实际的 `nextOffset`。已知当前编号也可直接按 `tag` 读。按最终工具 JSON 限制预算，`estimated` 区分估算与当前配置的计数器。工具标记和 Provider 包装另计。详见[渐进式阅读](CONTEXT-RETRIEVAL.md#当前接入)。
+从 `hit.readHint` 选起点和预算，把 `id`、`version`、`readHint.offset`、`readHint.tokenLimit` 传给 `ctx_expand`。预计终点 `estimatedEnd` 仅用于规划；接着读请改用实际的 `nextOffset`。已知当前编号也可直接按 `tag` 读。`ctx_expand` 按当前可读材料和版本分页，搜索索引尚未覆盖该文档时也可使用。按最终工具 JSON 限制预算，`estimated` 区分估算与当前配置的计数器。工具标记和 Provider 包装另计。详见[渐进式阅读](CONTEXT-RETRIEVAL.md#当前接入)。
 
 每次调用重验当前 scope；索引覆盖 complete 和查询 scanComplete 独立表达。覆盖不完整时，`indexing.remainingDocuments` 说明尚未完成索引的文档数，按 `indexing.action` 去掉游标重新查询可取新视图。当前默认保留并标记驻留材料；可显式关闭 includeResident。
 

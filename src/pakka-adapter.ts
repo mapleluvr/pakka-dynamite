@@ -627,11 +627,13 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 		if (documentCache?.key !== key) documentCache = { key, data: contextDocuments(toRuntimeFrame(frame), config,sourceScope) };
 		const data = { ...documentCache.data, scope: JSON.stringify([frame.durableSessionId ?? frame.sessionId, frame.conversationId ?? "root", frame.navigationId]) };
 		index ??= createContextIndex(ownedIndex = new DatabaseSync(":memory:"));
-		const progress = index.synchronize(data,{continuation:!!search?.cursor,filterResident:search?.includeResident===false});
-		if (!progress.complete && !indexTimer) indexTimer = setImmediate(() => {
-			indexTimer = undefined;
-			if (!disposed) try { indexed(); } catch (error) { safeNotify("Context indexing paused: " + String(error)); }
-		});
+		if (search) {
+			const progress = index.synchronize(data,{continuation:!!search.cursor,filterResident:search.includeResident===false});
+			if (!progress.complete && !indexTimer) indexTimer = setImmediate(() => {
+				indexTimer = undefined;
+				if (!disposed) try { indexed(undefined, {}); } catch (error) { safeNotify("Context indexing paused: " + String(error)); }
+			});
+		}
 		const {key:modelKey,provider,model}=frame.model;
 		const count=options.feedback?.countText;
 		return createContextReader(index,data,data.entries,count&&(text=>count(text,{key:modelKey,provider,model})),sourceScope);
@@ -884,7 +886,7 @@ export function createDynamiteTools(resolve: (scope?: ToolInvocationScope) => Dy
 	const text = { type: "string" };
 	const specs = [
 		{ name: "ctx_search", description: "Find original entries and P1–P4 in this Conversation by terms or exact text. Hits include excerpts, document versions and sourceRefs. Follow cursor for more candidates; complete reports index coverage and scanComplete reports query progress. For incomplete indexing, repeat without a cursor to refresh coverage. tokenLimit budgets the complete JSON page. Use a hit’s readHint offset and tokenLimit with ctx_expand. Search runs no model.", parameters: schema({ query: text, tokenLimit: { type: "integer", minimum: 1, maximum: 65536 }, mode: { type: "string", enum: ["lexical", "exact"] }, limit: { type: "integer", minimum: 1, maximum: 50 }, maxChars: { type: "integer", minimum: 1, maximum: 24000 }, cursor: text, includeResident: { type: "boolean" } }, ["query"]) },
-		{ name: "ctx_expand", description: "Read original evidence using id + version or a current integer tag. Optional key with result tag: /call/path or /result. UTF-16 offset; tokenLimit bounds the full JSON response. Continue using returned id + version and nextOffset; retry incomplete coverage later.", parameters: schema({ id:text, version:text, tag:{type:"integer",minimum:1}, key:text, tokenLimit: { type: "integer", minimum: 1, maximum: 65536 }, offset: { type: "integer", minimum: 0 }, limit: { type: "integer", minimum: 1, maximum: 24000 } }, []) },
+		{ name: "ctx_expand", description: "Read original evidence using id + version or a current integer tag. Optional key with result tag: /call/path or /result. UTF-16 offset; tokenLimit bounds the full JSON response. Continue using returned id + version and nextOffset. Direct reads work before search indexing.", parameters: schema({ id:text, version:text, tag:{type:"integer",minimum:1}, key:text, tokenLimit: { type: "integer", minimum: 1, maximum: 65536 }, offset: { type: "integer", minimum: 0 }, limit: { type: "integer", minimum: 1, maximum: 24000 } }, []) },
 		{ name: "ctx_compress", description: "For completed calls submit only id + edits (one per resultTag). Set string values or keep:true by JSON Pointer under /call or whole /result. patch preserves others, replace masks unspecified strings with <dynamite-holder>. Each pair is atomic. Pass id alone to read a change receipt. Queue a replacement for a contiguous source range, including ranges crossing compaction blocks. Keep the operation id. Check that id before retrying uncertain work; not-found is not proof a model call did not run. Use replacementText for Compaction:N summaries. Only explicit raw message tags accept instructions to delegate to the configured finite Compresser job. Replacement becomes active at a trigger. Residual sources of partially replaced summaries return as raw text.", parameters: schema({ id: text, edits: { type:"array", minItems:1, maxItems:32, items:schema({
 			resultTag:{type:"integer",minimum:1},mode:{type:"string",enum:["patch","replace"]},
 			changes:{type:"array",items:schema({key:text,value:text,keep:{type:"boolean"}},["key"])},

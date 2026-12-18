@@ -130,7 +130,7 @@ test("system and context edits align included/excluded bash without raw renumber
 	}
 });
 
-test("default native tool reduction retains IDs names arguments pairing and declarations", async () => {
+test("result-only reduction retains the native pair; the final mark folds even a small call", async () => {
 	let first = true;
 	const f = await fixture("native-pair", () =>
 		first ? ((first = false), { tool: "native", args: { path: "EXACT-PATH" } }) : { text: "MAIN-ANSWER" },
@@ -154,7 +154,7 @@ test("default native tool reduction retains IDs names arguments pairing and decl
 			{ binding } = activate(host);
 		service = install(binding);
 		const before = await raw(host);
-		await service.reduce("#2,#3");
+		await service.reduce("#3");
 		await service.flush();
 		await next(host, user, "NATIVE-NEXT");
 		const payload = f.requests.at(-1),
@@ -171,6 +171,14 @@ test("default native tool reduction retains IDs names arguments pairing and decl
 		assert.match(JSON.stringify(payload.tools), /native/);
 		assert.match(wireText(payload), /\[#3 omitted\]/);
 		assert.doesNotMatch(wireText(payload), /NATIVE-RAW-RESULT/);
+		await service.reduce("#2");
+		await service.flush();
+		await next(host, user, "NATIVE-FOLDED");
+		const folded = f.requests.at(-1);
+		assert.match(wireText(folded), /completed tools #2/);
+		assert.doesNotMatch(JSON.stringify(folded.messages), /EXACT-PATH|NATIVE-RAW-RESULT|call-1/);
+		assert.match(JSON.stringify(folded.tools), /native/);
+		assert.match(service.expand({tag:3}).text, /NATIVE-RAW-RESULT/);
 		assert.equal((await raw(host)).startsWith(before), true);
 		assert.match(before, /NATIVE-RAW-RESULT/);
 	} finally {
