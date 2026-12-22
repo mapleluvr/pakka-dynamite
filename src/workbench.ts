@@ -12,7 +12,35 @@ import {
   type DynamiteSettingsSnapshot,
 } from "./settings.ts";
 
+import { sameTarget, type ActionKind } from "./webui/contract.ts";
+
+type Candidates = {
+  backgroundCount: number;
+  activeCount: number;
+  pairCount: number;
+  reduceCount: number;
+};
+type Counts = { blockCount: number; pairCount: number; reduceCount: number };
+export type FlushReceipt = {
+  ok: boolean;
+  message: string;
+  artifactVersion?: string;
+  applied?: Counts & { blockIds: readonly number[] };
+  remaining?: Candidates;
+};
+export type ActionReceipt = { target: ConversationRef } & (
+  | { kind: "flush"; flush: FlushReceipt }
+  | { kind: Exclude<ActionKind, "flush"> }
+);
+export type Interruption = {
+  inputId: string;
+  entryId: string;
+  status: "blocked" | "failed";
+  reason: "capacity-exceeded" | "capacity-unknown" | "unspecified";
+};
+
 export interface DynamiteBinding {
+  readonly interruption?: () => Interruption | null;
   readonly service: DynamiteService;
   readonly models: readonly ModelDTO[];
   readonly execution: {
@@ -40,7 +68,15 @@ export interface DynamiteWorkbenchView extends DynamiteSettingsSnapshot {
     | "thinkingLevels"
   >[];
   readonly execution: DynamiteBinding["execution"] | null;
-  readonly status: DynamiteStatus | null;
+  readonly status: (DynamiteStatus & {
+    application?: {
+      artifactVersion: string;
+      candidates: Candidates;
+      eligible: Counts;
+      estimatedNetTokens: number;
+    };
+  }) | null;
+  readonly interruption: Interruption | null;
   readonly historian: HistorianSnapshot | null;
   readonly error: string | null;
 }
@@ -106,6 +142,7 @@ export function createDynamiteWorkbench(options: DynamiteWorkbenchOptions) {
       target: ConversationRef,
       actorId: string,
       check: (permission: "read" | "manage") => void,
+      blockedInput?: (entryId: string) => Promise<string | undefined>,
     ) {
       const ref = structuredClone(target);
       const valid = (permission: "read" | "manage") => {
@@ -113,14 +150,7 @@ export function createDynamiteWorkbench(options: DynamiteWorkbenchOptions) {
         if (
           !options.runtime
             .view()
-            .conversations.some(
-              (row) =>
-                row.sessionId === ref.sessionId &&
-                row.conversationId === ref.conversationId &&
-                row.incarnation === ref.incarnation &&
-                row.profile === ref.profile &&
-                row.key === ref.key,
-            )
+            .conversations.some(row => sameTarget(row, ref))
         )
           throw Error("Conversation binding changed");
       };
@@ -132,33 +162,62 @@ export function createDynamiteWorkbench(options: DynamiteWorkbenchOptions) {
         valid(permission);
         return binding;
       }
+      async function interruptionFor(binding: DynamiteBinding): Promise<Interruption | null> {
+        // Pocket inputs bypass Host Client events. Correlate either source to the
+        // latest placed input in this exact Conversation; a partial page can miss it.
+        const guard = () => valid("read");
+        const revision = options.runtime.observationRevision(ref, guard);
+        const preview = await options.runtime.previewConversation(ref, guard, { limit: 32, maxBytes: 65536 });
+        guard();
+        if (!sameTarget(preview.ref, ref)) return null;
+        const entry = [...preview.entries].reverse().find(row => row.messages.some(m => m.role === "user"));
+        if (!entry || entry.conversationId !== ref.conversationId) return null;
+        const direct = binding.interruption?.();
+        if (direct && direct.entryId === entry.id)
+          return revision === options.runtime.observationRevision(ref, guard) ? direct : null;
+        const inputId = await blockedInput?.(entry.id);
+        guard();
+        return inputId && revision === options.runtime.observationRevision(ref, guard)
+          ? { inputId, entryId: entry.id, status: "blocked", reason: "unspecified" } : null;
+      }
       async function read(modelQuery = ""): Promise<DynamiteWorkbenchView> {
         if (typeof modelQuery !== "string" || modelQuery.length > 256)
           throw Error("Invalid model search");
         const snapshot = await reader.read();
         valid("read");
         const binding = await resolved("read");
+        let status: DynamiteStatus | null = null,
+          historian: HistorianSnapshot | null = null,
+          error: string | null = null;
+        if (binding) {
+          try {
+            // Older services ignore the optional ordinary-application preview.
+            const service: { status(options: { application: true }): Promise<DynamiteStatus> } = binding.service;
+            status = await service.status({ application: true });
+          } catch {
+            valid("read");
+            status = await binding.service.status().catch(() => null);
+            if (!status) error = "当前工作状态暂不可用";
+          }
+          valid("read");
+          if (binding.historian) {
+            try {
+              historian = await binding.historian.status();
+            } catch {
+              error = error ?? "暂时无法读取记史状态";
+            }
+          }
+        }
+        valid("read");
+        const interruption = binding && (blockedInput || binding.interruption)
+          ? await interruptionFor(binding).catch(() => null) : null;
+        valid("read");
         let canConfigure = true;
         try {
           valid("manage");
         } catch {
           canConfigure = false;
         }
-        let status: DynamiteStatus | null = null,
-          historian: HistorianSnapshot | null = null,
-          error: string | null = null;
-        if (binding) {
-          try {
-            status = await binding.service.status();
-            valid("read");
-            historian = binding.historian
-              ? await binding.historian.status()
-              : null;
-          } catch {
-            error = "当前工作状态暂不可用";
-          }
-        }
-        valid("read");
         const matching = (binding?.models ?? []).filter((model) =>
           `${model.key} ${model.name}`
             .toLowerCase()
@@ -194,6 +253,7 @@ export function createDynamiteWorkbench(options: DynamiteWorkbenchOptions) {
             ),
           execution: binding?.execution ?? null,
           status,
+          interruption,
           historian,
           error,
         });
@@ -244,26 +304,21 @@ export function createDynamiteWorkbench(options: DynamiteWorkbenchOptions) {
         }
         return receipt;
       }
-      async function action(
-        kind:
-          | "compress"
-          | "flush"
-          | "cancel"
-          | "recover"
-          | "history-enable"
-          | "history-pause"
-          | "history-disable",
-      ) {
+      async function action(kind: ActionKind): Promise<ActionReceipt> {
         const binding = await resolved("manage");
+        valid("manage");
         if (!binding)
           throw Error("Dynamite is not assembled for this Conversation");
         switch (kind) {
           case "compress":
             await binding.service.compress();
             break;
-          case "flush":
-            await binding.service.flush();
-            break;
+          case "flush": {
+            const flush: FlushReceipt = await binding.service.flush();
+            valid("manage");
+            // Publish the original decision. A separate view read can fail or see a later version.
+            return { target: structuredClone(ref), kind, flush };
+          }
           case "cancel":
             binding.service.cancelCompression();
             break;
@@ -282,7 +337,7 @@ export function createDynamiteWorkbench(options: DynamiteWorkbenchOptions) {
             else await binding.historian.disable();
         }
         valid("manage");
-        return read();
+        return { target: structuredClone(ref), kind };
       }
       async function reconcile(requestId: string) {
         const original = await reader.receipt(requestId);
@@ -294,6 +349,7 @@ export function createDynamiteWorkbench(options: DynamiteWorkbenchOptions) {
         return original;
       }
       return Object.freeze({
+        check: valid,
         read,
         save,
         receipt: reader.receipt,

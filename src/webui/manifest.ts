@@ -11,6 +11,7 @@ import {
   receiptInput,
   nullable,
   actionInput,
+  actionResultSchema,
 } from "./contract.ts";
 const action = (
   id: string,
@@ -18,9 +19,10 @@ const action = (
   effect: ExtensionAction["effect"],
   input: ExtensionAction["input"],
   output: ExtensionAction["output"],
+  version = 1,
 ): ExtensionAction => ({
   id,
-  version: 1,
+  version,
   scope: "conversation",
   permission,
   effect,
@@ -63,7 +65,7 @@ export const manifest: ExtensionManifest = {
   },
   services: ["dynamite"],
   actions: [
-    action("view", "read", "read", viewInput, viewSchema),
+    action("view", "read", "read", viewInput, viewSchema, 2),
     action("save", "manage", "write", saveSchema, saveResultSchema),
     action("receipt", "read", "read", receiptInput, nullable(receiptSchema)),
     action(
@@ -73,7 +75,7 @@ export const manifest: ExtensionManifest = {
       receiptInput,
       nullable(receiptSchema),
     ),
-    action("run", "manage", "model", actionInput, viewSchema),
+    action("run", "manage", "model", actionInput, actionResultSchema, 2),
   ],
   commands: [
     {

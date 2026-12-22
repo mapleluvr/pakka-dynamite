@@ -23,8 +23,10 @@ import { createDynamiteSettings } from "./settings.ts";
 import {
   createDynamiteWorkbench,
   type DynamiteWorkbenchClient,
+  type Interruption,
 } from "./workbench.ts";
 import type { DynamiteConfig } from "./config.ts";
+import { sameTarget } from "./webui/contract.ts";
 import type { ContextIndex } from "./context-retrieval.ts";
 import { createDynamiteSidekick, type DynamiteSidekick, type SidekickDelivery } from "./sidekick.ts";
 
@@ -75,6 +77,7 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
       {
         target: ConversationRef;
         service: DynamiteService;
+        interruption: () => Interruption | null;
         historian?: Historian;
         configureHistory: (
           config: HistorianConfiguration | null,
@@ -86,16 +89,12 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
       runtime,
       resolve: async (target) => {
         const row = services.get(target.conversationId);
-        if (!row || row.target.incarnation !== target.incarnation) return null;
+        if (!row || !sameTarget(row.target, target)) return null;
         const check = () => {
           if (
             !runtime
               .view()
-              .conversations.some(
-                (ref) =>
-                  ref.conversationId === target.conversationId &&
-                  ref.incarnation === target.incarnation,
-              )
+              .conversations.some(ref => sameTarget(ref, target))
           )
             throw Error("Conversation binding changed");
         };
@@ -104,6 +103,7 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
         check();
         return {
           service: row.service,
+          interruption: row.interruption,
           historian: row.historian,
           configureHistory: row.configureHistory,
           models: models.filter(
@@ -155,11 +155,7 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
       if (
         !runtime
           .view()
-          .conversations.some(
-            (ref) =>
-              ref.conversationId === target.conversationId &&
-              ref.incarnation === target.incarnation,
-          )
+          .conversations.some(ref => sameTarget(ref, target))
       )
         throw Error("Conversation binding changed");
     };
@@ -184,7 +180,11 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
     });
     let service: DynamiteService;
     let registered: { target: ConversationRef; service: DynamiteService; sidekick: DynamiteSidekick; check: () => void; invocation: (scope: ToolInvocationScope) => void } | undefined;
-    let unsubscribeSidekick: (() => void) | undefined;
+    let unsubscribe: (() => void) | undefined;
+    // Only correlate events from this subscription. A committed input supersedes
+    // the last one even when the new generation has no terminal event.
+    let input: { inputId: string; entryId: string; branchId: string } | undefined;
+    let interruption: Interruption | null = null;
     let historySession: Promise<HistorianSession> | undefined,
       historyKey = "",
       historian: Historian | undefined;
@@ -248,6 +248,13 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
         target,
         service,
         configureHistory,
+        interruption() {
+          if (!input || !interruption || closed) return null;
+          const current = host.view();
+          return current.sessionId === target.sessionId &&
+            current.conversationId === target.conversationId &&
+            current.branchId === input.branchId ? interruption : null;
+        },
       });
       await configureHistory(saved.history, check);
       const sidekick = createDynamiteSidekick({records:runtime.records({namespace:'dynamite.sidekicks'}),key:JSON.stringify([target.sessionId,target.conversationId]),check,delivery:options.sidekickDelivery?.(target,check)});
@@ -255,8 +262,26 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
       registered={target,service,sidekick,check,invocation:scope=>catalog.checkInvocation(target,scope)};
       bindings.add(registered);
       let observing = false;
-      unsubscribeSidekick = host.subscribe(event => {
-        if (event.type !== 'receipt' || observing || !service.config().sidekick || !options.materialState) return;
+      unsubscribe = host.subscribe(event => {
+        if (event.type === "state") {
+          input = undefined;
+          interruption = null;
+          return;
+        }
+        const { id, sessionId, entryId, branchId, state, generation } = event.receipt;
+        if (sessionId === target.sessionId && state === "committed") {
+          if (!generation) {
+            input = entryId ? { inputId: id, entryId, branchId } : undefined;
+            interruption = null;
+          } else if (input && input.inputId === id && input.entryId === entryId && input.branchId === branchId) {
+            interruption = {
+              inputId: id, entryId, status: generation.status,
+              reason: generation.reason === "dynamite:capacity-exceeded" ? "capacity-exceeded"
+                : generation.reason === "dynamite:capacity-unknown" ? "capacity-unknown" : "unspecified",
+            };
+          }
+        }
+        if (observing || !service.config().sidekick || !options.materialState) return;
         observing=true;
         void (async()=>{
           await host.waitForIdle();check();
@@ -276,7 +301,7 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
     }
     return async () => {
       closed=true;
-      unsubscribeSidekick?.();
+      unsubscribe?.();
       if(registered)bindings.delete(registered);
       if (state.services.get(target.conversationId)?.service === service)
         state.services.delete(target.conversationId);
@@ -302,9 +327,18 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
         if (!target) throw Error("Dynamite requires a Conversation target");
         const runtime = context.runtimeFor?.(target) ?? context.runtime;
         const person = context.people.current(actor);
-        return get(runtime).workbench.bind(target, person.id, (permission) => {
+        const ref = structuredClone(target);
+        return get(runtime).workbench.bind(ref, person.id, (permission) => {
           check();
-          context.people.check(actor, permission, context.people.resourceId(target));
+          context.people.check(actor, permission, context.people.resourceId(ref));
+        }, async entryId => {
+          const page = await context.workspace.bind(actor).inputHistory(ref);
+          check();
+          return page.items.find(({ receipt }) =>
+            receipt.entryId === entryId && receipt.actorId === person.id &&
+            sameTarget(receipt.target, ref) && receipt.status === "unanswered" &&
+            receipt.reason === "blocked"
+          )?.receipt.id;
         });
       },
     };

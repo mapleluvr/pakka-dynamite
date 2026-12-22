@@ -1,4 +1,11 @@
+import type { AgentRef } from "@pakka/protocol";
 import type { Schema } from "@pakka/protocol/extensions";
+
+export function sameTarget(a: AgentRef, b: AgentRef) {
+  return a.sessionId === b.sessionId && a.conversationId === b.conversationId &&
+    a.key === b.key && a.profile === b.profile && a.incarnation === b.incarnation;
+}
+
 export const str = (maxLength = 256): Schema => ({ type: "string", maxLength });
 export const num = (
   maximum = Number.MAX_SAFE_INTEGER,
@@ -104,19 +111,39 @@ export const saveResultSchema: Schema = {
   ],
 };
 export const receiptInput = object({ requestId: str() });
-export const actionInput = object({
-  kind: {
-    enum: [
-      "compress",
-      "flush",
-      "cancel",
-      "recover",
-      "history-enable",
-      "history-pause",
-      "history-disable",
-    ],
-  },
+const otherActions = [
+  "compress", "cancel", "recover", "history-enable", "history-pause", "history-disable",
+] as const;
+export const actionKinds = ["flush", ...otherActions] as const;
+export type ActionKind = (typeof actionKinds)[number];
+export const actionInput = object({ kind: { enum: actionKinds } });
+
+const candidates = object({
+  backgroundCount: integer(), activeCount: integer(), pairCount: integer(), reduceCount: integer(),
 });
+const counts = { blockCount: integer(), pairCount: integer(), reduceCount: integer() };
+const application = object({
+  artifactVersion: str(),
+  candidates,
+  eligible: object(counts),
+  estimatedNetTokens: num(Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER),
+});
+export const actionResultSchema: Schema = {
+  anyOf: [
+    object({ target: targetSchema, kind: { enum: otherActions } }),
+    object({
+      target: targetSchema,
+      kind: { enum: ["flush"] },
+      flush: object({
+        ok: bool,
+        message: str(4096),
+        artifactVersion: str(),
+        applied: object({ ...counts, blockIds: array(integer(), 128) }),
+        remaining: candidates,
+      }, ["ok", "message"]),
+    }),
+  ],
+};
 const modelSchema = object(
   {
     key: str(),
@@ -130,6 +157,7 @@ const modelSchema = object(
 );
 const statusSchema = object(
   {
+    application,
     occupancy: object({
       tokens: num(),
       percent: num(1000000),
@@ -174,6 +202,12 @@ export const viewSchema = object({
     ),
   ),
   status: nullable(statusSchema),
+  interruption: nullable(object({
+    inputId: str(),
+    entryId: str(),
+    status: { enum: ["blocked", "failed"] },
+    reason: { enum: ["capacity-exceeded", "capacity-unknown", "unspecified"] },
+  })),
   historian: nullable(historianSchema),
   error: nullable(str(16384)),
 });
