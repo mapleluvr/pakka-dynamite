@@ -124,17 +124,6 @@ export type FlushResult = {
 	applied: Selection & { blockIds: number[] };
 	remaining: Candidates;
 };
-type Refusal = {
-	status: "blocked";
-	basis: unknown;
-	artifactVersion: string;
-	reason: "dynamite:capacity-unknown" | "dynamite:capacity-exceeded";
-};
-function capacityError(reason: Refusal["reason"]): Error {
-	return Error(reason === "dynamite:capacity-unknown"
-		? "Force-Compact: model context window is unavailable"
-		: "Force-Compact: prepared request remains above its configured limit");
-}
 export type ArtifactView = Readonly<{
 	blockId: number;
 	runId: string;
@@ -268,8 +257,7 @@ export class DynamiteRuntime {
 		}
 
 		const forced = await this.#forceRequest(view, current, config);
-		if (forced.reason) throw capacityError(forced.reason);
-		if (forced.snapshot !== current) { current = forced.snapshot; projected = this.#projectOnce(current, messages).messages; }
+		if (forced !== current) { current = forced; projected = this.#projectOnce(current, messages).messages; }
 		await this.#makeProjection(current);
 		if (startCompression) {
 			const trigger = startCompression(config, current);
@@ -280,13 +268,11 @@ export class DynamiteRuntime {
 
 	/** Generic host-facing intents. Permission/protocol gates remain host-owned. */
 	async projection(view: HostView): Promise<ProjectionResult> {
-		const plan = await this.preflight(view);
-		if (plan.status === "blocked") throw capacityError(plan.reason);
-		return plan;
+		return this.preflight(view);
 	}
 
-	/** Only the capacity guard issues a refusal. Authority and storage errors propagate. */
-	async preflight(view: HostView): Promise<ProjectionResult | Refusal> {
+	/** Resolve ordinary and Force adoption. Admission needs a separately encoded request. */
+	async preflight(view: HostView): Promise<ProjectionResult> {
 		const config = this.config(view);
 		let snapshot = await this.#snapshot(view, config);
 		if (!config.enabled)
@@ -305,12 +291,7 @@ export class DynamiteRuntime {
 				snapshot = await this.#afterTrigger(view, config, snapshot, committed.artifactVersion!);
 		}
 		const ordinary = snapshot;
-		const forced = await this.#forceRequest(view, snapshot, config);
-		snapshot = forced.snapshot;
-		if (forced.reason) {
-			this.#stop.signal.throwIfAborted();
-			return {status:"blocked", basis:snapshot.frame.basis, artifactVersion:snapshot.frame.artifacts.version, reason:forced.reason};
-		}
+		snapshot = await this.#forceRequest(view, snapshot, config);
 		const plan = await this.#makeProjection(snapshot);
 		if (snapshot === ordinary) {
 			plan.pressure = decision.pressure;
@@ -398,16 +379,12 @@ export class DynamiteRuntime {
 		return Math.ceil(estimateTokens(projected) * calibration + overhead);
 	}
 
-	async #forceRequest(view: HostView, snapshot: Snapshot, config: DynamiteConfig):
-		Promise<{snapshot: Snapshot; reason?: Refusal["reason"]}> {
+	async #forceRequest(view: HostView, snapshot: Snapshot, config: DynamiteConfig): Promise<Snapshot> {
 		const window = snapshot.frame.usage?.contextWindow, threshold = config.forceThresholdPercentage;
-		if (threshold === null) return {snapshot};
-		if (!knownWindow(window)) return {snapshot, reason:"dynamite:capacity-unknown"};
-		const over = (value: Snapshot) => this.#requestEstimate(value) >= window * threshold / 100;
-		if (!over(snapshot)) return {snapshot};
+		if (threshold === null || !knownWindow(window) || this.#requestEstimate(snapshot) < window * threshold / 100)
+			return snapshot;
 		const applied = await this.#commitTrigger(view, snapshot, "force", surveyFor(snapshot, committedBlocks(snapshot)));
-		if (applied.changed) snapshot = await this.#afterTrigger(view, config, snapshot, applied.artifactVersion!);
-		return over(snapshot) ? {snapshot,reason:"dynamite:capacity-exceeded"} : {snapshot};
+		return applied.changed ? this.#afterTrigger(view, config, snapshot, applied.artifactVersion!) : snapshot;
 	}
 
 	async #makeProjection(snapshot: Snapshot): Promise<ProjectionResult> {

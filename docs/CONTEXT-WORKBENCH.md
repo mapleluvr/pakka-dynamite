@@ -133,12 +133,12 @@ console.log(await service.changes());
 | `autoCompress` | 后台生成；既有默认 false。显式委托不受此开关抑制。 |
 | `applicationMode: "automatic"` | 普通触发应用 Agent 队列和后台就绪 P1；保持既有默认应用行为。 |
 | `applicationMode: "agent"` | 普通触发及 flush 只应用主动压缩和 reduce。 |
-| `forceThresholdPercentage` | null 沿用宿主溢出处理；81–99 启用预计请求检查，允许一轮就绪后台 P1，仍超线时拒绝本次请求并说明原因。 |
+| `forceThresholdPercentage` | null 关闭额外应用；81–99 在预计请求达到窗口对应比例时，允许再应用一轮就绪后台 P1。 |
 | `sidekick` | 默认 false；启用上下文整理提示。主动唤起另由宿主显式装配。 |
 
-Force 使用本轮投影文本估计与最近实际输入用量的保守开销；缺少窗口信息时明确拒绝。它不代表 provider 精确 tokenization，也不会临时制造无预算的模型调用。保护区和原生 call/result 完整性继续生效。
+Force 参考本轮投影估计与最近输入用量。窗口未知时跳过比例比较。超过 Force 线仍可继续，保护区与原生调用完整性检查保持有效。
 
-当工具成功后下一步受阻，先回读原结果、检查已采用的摘要与配置。在直连 Client 本次提交的回执中，`generation.status: "blocked"` 可附 `dynamite:capacity-unknown`（缺少可用窗口）或 `dynamite:capacity-exceeded`（预计仍达 Force 线）。已采用的摘要可以与本次拒绝同时成立。只看到通用 blocked 时，需要从原操作核对原因与发送状态；不要再次提交原输入或重做工具。
+工具成功后若下一步受阻，先回读原结果、检查已采用的摘要和原尝试。已采用的摘要可以与本次拒绝同时成立。只看到通用 blocked 时，核对原操作的原因与发送状态；不要再次提交原输入或重做工具。
 
 来源投影的最近用量（`status.occupancy`、游标 `tokensBefore`）不能用于还原这次 Force 估值。容量决策还会计入新增材料和本次整理。
 

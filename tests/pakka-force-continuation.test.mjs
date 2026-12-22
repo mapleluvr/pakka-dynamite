@@ -7,13 +7,13 @@ const oac = await import(import.meta.resolve("@earendil-works/pi-ai/api/openai-c
 import { fixture, install, seed, SUMMARY } from "./helpers/durable-fixture.mjs";
 
 // The middle rows differ only in the presence of a ready background block.
-for (const [mode, repeats, ready, blocked] of [
-  ["unknown window", 1000, false, true],
-  ["below", 1000, false, false],
-  ["without P1", 8450, false, true],
-  ["P1 makes room", 8450, true, false],
-  ["above", 10000, false, true],
-  ["applied", 10000, true, true],
+for (const [mode, repeats, ready] of [
+  ["unknown window", 1000, false],
+  ["below", 1000, false],
+  ["without P1", 8450, false],
+  ["P1 makes room", 8450, true],
+  ["above", 10000, false],
+  ["applied", 10000, true],
 ]) {
   test("Force around a tool effect: " + mode, async () => {
     const unknown = mode === "unknown window";
@@ -57,10 +57,7 @@ for (const [mode, repeats, ready, blocked] of [
       const input = await user.submit({key:"final", text:"Test A"});
       await host.waitForIdle();
       if (unknown) {
-        assert.equal(effects, 0);
-        assert.equal(f.requests.length, start);
-        assert.equal(host.view().phase, "ready");
-        assert.deepEqual(user.receipt(input.id).generation, {status:"blocked", reason:"dynamite:capacity-unknown"});
+        const sent = f.requests.length;
         for (const forceThresholdPercentage of [90, null]) {
           service.configure({forceThresholdPercentage});
           const status = await service.status({application:true});
@@ -68,20 +65,18 @@ for (const [mode, repeats, ready, blocked] of [
           assert.ok(status.application);
           assert.deepEqual(JSON.parse(JSON.stringify(status)), status);
         }
-        assert.equal(f.requests.length, start);
-        return;
+        assert.equal(f.requests.length, sent);
       }
       assert.equal(effects,1);
-      assert.equal(f.requests.length-start, blocked ? 1 : 2);
+      assert.equal(f.requests.length-start,2);
       assert.equal(host.view().phase,"ready",host.view().lastError);
       const receipt = user.receipt(input.id);
       assert.equal(receipt.state,"committed");
-      if (blocked) assert.deepEqual(receipt.generation,{status:"blocked", reason:"dynamite:capacity-exceeded"});
-      else {
-        const wire = JSON.stringify(f.requests.at(-1).messages);
-        assert.ok(wire.includes(result));
-        assert.equal(wire.includes("[Compaction:"), ready);
-      }
+      const wire = JSON.stringify(f.requests.at(-1).messages);
+      assert.ok(wire.includes(result));
+      assert.equal(wire.includes("[Compaction:"), ready);
+      assert.equal(wire.includes("[History Cut"),false);
+      assert.equal(f.requests.at(-1).max_tokens, f.requests.at(start).max_tokens);
       const frame = binding.readFrame();
       const results = frame.projection.flatMap(e=>e.messages).filter(m=>m.role==="toolResult");
       assert.equal(results.length,1);

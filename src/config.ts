@@ -22,7 +22,7 @@ export type DynamiteConfig = {
 	autoCompress: boolean;
 	/** Ordinary triggers apply background P1 only in automatic mode. */
 	applicationMode: "automatic" | "agent";
-	/** Optional hard request guard; null preserves legacy host-owned overflow behavior. */
+	/** Optional pressure threshold for applying ready material, independent of route admission. */
 	forceThresholdPercentage: number | null;
 	/** Advisory messages; automatic follow-up execution requires explicit host assembly. */
 	sidekick: boolean;

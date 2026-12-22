@@ -42,10 +42,6 @@ An `EntryPatch` is `{ entryId, messages }`. The integrator diffs messages agains
 
 ```ts
 const result = await runtime.preflight(view);
-if (result.status === "blocked") {
-	// Validate the exact request, owner, current basis and version before returning.
-	return { status: "blocked", basis: result.basis, reason: result.reason };
-}
 const summaries = result.summaryRanges.map(range => ({
 	sourceEntryIds: range.sourceEntryIds,
 	summary: range.text ?? null,
@@ -61,9 +57,9 @@ const hostPlan = {
 
 Use the current frame's visible source order across summary and interaction ranges. Reject gaps within a range, overlapping replacements, boundaries and partial native groups. A single stage can carry several ranges with live user turns between them. Keep full evidence authorization and obtain exact authorization-only jobs for those ranges. Only the first carries text. The engine includes eligible completed `ctx_compress` interactions in `spentCalls` after adoption to omit duplicate replacement text. Live call/result pairs and the stored original are preserved. Direct submissions need no inference attempt; the adapter still checks authority for applying the range. Keep an identity map/closure from the engine's `CompressionJob` wrapper to the actual host job, preserving `jobScope` identity. The engine also exposes exact `scope` metadata for validation/audit; it is data, not a capability. Host validation remains authoritative for ID/order, boundaries, native tool protocol, owner lease and basis/job revalidation after every await. Do not implement a second permission kernel in the adapter.
 
-`onContext()` is an async message-level compatibility surface used by the migrated behavioral checklist. It checks source provenance and job authority but returns no host projection basis. Use `preflight()` for governed installation. `projection()` retains its exception-based contract for capacity refusal.
+`onContext()` and `preflight()` apply eligible edits before route admission. Use `preflight()` for governed installation; its basis binds the current artifact version.
 
-When Force is enabled, only a missing or invalid context window (`dynamite:capacity-unknown`) or an estimate still at or above the configured threshold (`dynamite:capacity-exceeded`) returns a blocked plan. The latter can follow a committed application. Preserve the **last checked** frame basis and artifact version for the same request. Do not reuse its initial basis after an append. Propagate authority, cancellation, protocol, storage and version failures separately. A blocked plan grants no execution or retry authority.
+Force allows one extra application of ready edits, including background summaries. An unavailable window skips the percentage comparison. Check the explicit route limit against the encoded request separately. Propagate authority, cancellation, storage and version failures at their own boundaries.
 
 Store the exact records received by `append`. For a split stage the stored source proof includes the ordered coverage as well as the original content hash. Decoded artifact views and inference scopes retain the content hash. A host must not replace the stored proof with that hash. See the [storage contract](state/persistence.md#存储与提交).
 

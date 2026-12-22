@@ -361,31 +361,24 @@ test("unknown occupancy preserves the rest of status and valid zero usage", asyn
   }
 });
 
-test("Force refuses a missing model window instead of silently disabling the configured guard", async () => {
+test("A missing window disables the percentage comparison, not the request", async () => {
   const f=fixture({forceThresholdPercentage:90});delete f.frame.usage.contextWindow;
   const result = await f.runtime.preflight(f.view);
-  assert.equal(result.status,"blocked");
-  assert.equal(result.reason,"dynamite:capacity-unknown");
+  assert.equal(result.status,"ready");
   assert.equal(result.basis,f.frame.basis);
-  await assert.rejects(f.runtime.projection(f.view), /Force-Compact.*window/);
+  assert.equal(result.maxHintChars, undefined);
 });
 
-test("Force applies one background round in agent mode and refuses an oversized protected request", async () => {
+test("Force applies one background round in agent mode and never decides hard admission", async () => {
   const f = fixture({ applicationMode: "agent", forceThresholdPercentage: 90 });
   f.seed(1, 16, 1);
   f.frame.requestTokens = 9500;
   const p = await f.runtime.projection(f.view);
   assert.equal(p.summaryRanges.length, 1);
   assert.equal(f.frame.artifacts.records.at(-1).lastTrigger.cause, "force");
-  const blocked = fixture({
-    applicationMode: "agent",
-    forceThresholdPercentage: 90,
-  });
-  blocked.frame.requestTokens = 9500;
-  await assert.rejects(
-    blocked.runtime.projection(blocked.view),
-    /Force-Compact/,
-  );
+  const noMaterials = fixture({applicationMode:"agent", forceThresholdPercentage:90});
+  noMaterials.frame.requestTokens = 9500;
+  assert.equal((await noMaterials.runtime.projection(noMaterials.view)).status,"ready");
 });
 
 test("P1 is editable by its reader, never a delegated compression source", async () => {

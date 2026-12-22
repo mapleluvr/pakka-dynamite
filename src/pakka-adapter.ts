@@ -517,7 +517,6 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 			basisFrame.model.key !== frame.model.key || identity(basisFrame) !== identity(frame) ||
 			String(basisFrame.artifacts.version) !== result.artifactVersion || disposed || runtime !== active)
 			throw new Error("Engine returned a foreign projection basis");
-		if (result.status === "blocked") return { status:"blocked", basis:basisFrame.basis, reason:result.reason };
 		if (result.status === "disabled") return { status: "disabled", basis: basisFrame.basis };
 
 		const summaries: SummaryRangeReplacement[] = result.summaryRanges.map((range) => {
