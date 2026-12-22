@@ -88,7 +88,7 @@ function fixture(config = {}) {
 
 test("an authorized replacement stays pending below target and earns net credit only under pressure",async()=>{
   for (const size of [1000,35000]) {
-    const f=fixture({applicationMode:"agent"});
+    const f=fixture({applicationMode:"only-force-push"});
     f.frame.usage={tokens:120000,contextWindow:204000};
     f.frame.fileEntries[3].message.content="data".repeat(size);
     await f.runtime.submitCompression({id:"change",tags:"#3-6",replacementText:"keep the conclusion"},f.view);
@@ -103,8 +103,8 @@ test("an authorized replacement stays pending below target and earns net credit 
   }
 });
 
-test("ready work can cover a minimum without hiding optional headroom; agent mode excludes P1",async()=>{
-  const f=fixture({applicationMode:"agent",threshold:{mode:"tokens",tokens:150000}});
+test("ready work can cover a minimum without hiding optional headroom; only-force-push mode excludes P1",async()=>{
+  const f=fixture({applicationMode:"only-force-push",threshold:{mode:"tokens",tokens:150000}});
   f.frame.usage={tokens:162000,contextWindow:204000};
   f.frame.fileEntries[3].message.content="data".repeat(48000);
   f.seed(7,10,1);
@@ -157,7 +157,7 @@ test("direct replacement is queued, idempotent, persists without invented infere
 });
 
 test("partial rewrite reports only restored sources, never user turns that were already visible", async () => {
-  const f = fixture({ applicationMode: "agent" });
+  const f = fixture({ applicationMode: "only-force-push" });
   await f.runtime.submitCompression({id:"first",tags:"#2-6",replacementText:"first"},f.view);
   await f.runtime.flush(f.view);
   const before = await f.runtime.projection(f.view);
@@ -174,10 +174,11 @@ test("partial rewrite reports only restored sources, never user turns that were 
 });
 
 test("partial overlap across two applied blocks restores only residual raw sources and never revives retired candidates", async () => {
-  const f = fixture();
+  const f = fixture({ applicationMode: "automatic" });
   f.seed(1, 6, 1);
   f.seed(7, 12, 2);
   await f.runtime.flush(f.view);
+  f.options.config.applicationMode = "only-force-push";
   const receipt = await f.runtime.submitCompression(
     {
       id: "cross",
@@ -238,14 +239,14 @@ test("external compiler detects a source version ABA across its asynchronous pro
 });
 
 test("preserved user text is not credited toward ordinary savings", async () => {
-  const f=fixture({applicationMode:"agent"});
+  const f=fixture({applicationMode:"only-force-push"});
   f.frame.fileEntries[2].message.content="data".repeat(15000);
   await f.runtime.submitCompression({id:"correct",tags:"#3-4",replacementText:"Long ".repeat(100)},f.view);
   assert.ok((await f.runtime.status(f.view,{application:true})).application.estimatedNetTokens < 0);
 });
 
 test("ordinary preview and receipt share a version and distinguish retained background and protected work", async () => {
-  const f = fixture({applicationMode:"agent"});
+  const f = fixture({applicationMode:"only-force-push"});
   f.seed(1, 4, 1);
   await f.runtime.submitCompression({id:"active", tags:"#5-8", replacementText:"revise"},f.view);
   await f.runtime.reduce(parseTags("#10,24").targets,"model",f.view);
@@ -323,7 +324,7 @@ test("a stage checks all evidence and every exact subrange before writing a curs
 
 test("Force cannot relabel a storage failure, revocation, or changed post-write version as capacity", async () => {
   for (const mode of ["storage","revoked","version"]) {
-    const f = fixture({applicationMode:"agent",forceThresholdPercentage:90});
+    const f = fixture({applicationMode:"only-force-push",forceThresholdPercentage:90});
     f.seed(1,4,1);
     f.frame.requestTokens = 50000;
     const append = f.options.ports.append;
@@ -369,20 +370,20 @@ test("A missing window disables the percentage comparison, not the request", asy
   assert.equal(result.maxHintChars, undefined);
 });
 
-test("Force applies one background round in agent mode and never decides hard admission", async () => {
-  const f = fixture({ applicationMode: "agent", forceThresholdPercentage: 90 });
+test("Force applies one background round in only-force-push mode and never decides hard admission", async () => {
+  const f = fixture({ applicationMode: "only-force-push", forceThresholdPercentage: 90 });
   f.seed(1, 16, 1);
   f.frame.requestTokens = 9500;
   const p = await f.runtime.projection(f.view);
   assert.equal(p.summaryRanges.length, 1);
   assert.equal(f.frame.artifacts.records.at(-1).lastTrigger.cause, "force");
-  const noMaterials = fixture({applicationMode:"agent", forceThresholdPercentage:90});
+  const noMaterials = fixture({applicationMode:"only-force-push", forceThresholdPercentage:90});
   noMaterials.frame.requestTokens = 9500;
   assert.equal((await noMaterials.runtime.projection(noMaterials.view)).status,"ready");
 });
 
 test("P1 is editable by its reader, never a delegated compression source", async () => {
-  const f = fixture({applicationMode:"agent"});
+  const f = fixture({applicationMode:"only-force-push"});
   f.seed(1, 6, 1);
   let jobs = 0;
   f.options.ports.createJob = () => { jobs++; throw Error("unnecessary generation"); };
@@ -393,7 +394,7 @@ test("P1 is editable by its reader, never a delegated compression source", async
 });
 
 test("delegated compression works with background generation disabled and records real usage", async () => {
-  const f = fixture({ applicationMode: "agent" });
+  const f = fixture({ applicationMode: "only-force-push" });
   let calls = 0;
   let saved;
   const originalJob = f.options.ports.createJob;
@@ -449,8 +450,8 @@ test("delegated compression works with background generation disabled and record
   assert.equal(calls, 1);
 });
 
-test("agent application mode applies active work while leaving background candidates queued", async () => {
-  const f = fixture({ applicationMode: "agent" });
+test("only-force-push application mode applies active work while leaving background candidates queued", async () => {
+  const f = fixture({ applicationMode: "only-force-push" });
   f.seed(1, 4, 1);
   await f.runtime.submitCompression(
     { id: "active", tags: "#5-8", replacementText: "active summary" },

@@ -16,7 +16,7 @@ for (const mode of ["pair", "reduce", "native"]) {
         async execute(args) { assert.equal(args.key, key); ++effects; return "LOCAL-ONLY:" + "x".repeat(5200); }
       }] });
       const user = await seed(host);
-      const { service } = install(f, { applicationMode: "agent", autoCompress: false });
+      const { service } = install(f, { applicationMode: "only-force-push", autoCompress: false });
       await assert.rejects(service.submitCompression({id:"partial",tags:"#2",replacementText:"bad"}),/incomplete-tool-pair/);
       if (mode === "pair")
         await service.editPairs({ id:"edit", edits:[{resultTag:3, mode:"patch", changes:[{key:"/result", value:"shortened"}]}] });
@@ -63,7 +63,7 @@ test("a phase crossing a user correction preserves it on the wire and after reop
   try {
     const host = await f.start();
     const user = await seed(host);
-    const config = { applicationMode:"agent", autoCompress:false };
+    const config = { applicationMode:"only-force-push", autoCompress:false };
     const { service } = install(f, config);
     await service.submitCompression({id:"phase",tags:"#2-4",replacementText:"NEW-SUMMARY"});
     await service.flush();

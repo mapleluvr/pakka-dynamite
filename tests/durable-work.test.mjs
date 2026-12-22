@@ -70,7 +70,7 @@ test("a sealed split-stage job reopens with its user turns and no new HTTP", asy
 	const f = await fixture("durable-split-adoption", payload => ({
 		text: payload.model.endsWith("-summary") ? SUMMARY : "MAIN",
 	}));
-	const options = { config: { ...smallConfig, autoCompress: false, applicationMode: "agent" } };
+	const options = { config: { ...smallConfig, autoCompress: false, applicationMode: "only-force-push" } };
 	let service;
 	try {
 		let host = await f.start();

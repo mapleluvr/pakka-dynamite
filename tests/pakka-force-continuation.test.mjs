@@ -45,7 +45,7 @@ for (const [mode, repeats, ready] of [
       const host = await f.start(setup);
       const user = await seed(host);
       const { service, binding } = install(f, {
-        applicationMode:"agent", compressionMaxOutputTokens:128, forceThresholdPercentage:90, autoCompress:ready,
+        applicationMode:"only-force-push", compressionMaxOutputTokens:128, forceThresholdPercentage:90, autoCompress:ready,
       });
       if (ready) {
         await service.compress();
@@ -94,7 +94,7 @@ for (const [mode, repeats, ready] of [
       service.dispose();
       await host.dispose();
       const reopened = await f.start({...setup, reopenSessionFile:file});
-      const fresh = install(f, {applicationMode:"agent", autoCompress:false, forceThresholdPercentage:90});
+      const fresh = install(f, {applicationMode:"only-force-push", autoCompress:false, forceThresholdPercentage:90});
       await reopened.waitForIdle();
       const current = fresh.binding.readFrame();
       assert.equal(current.sessionId, frame.sessionId);

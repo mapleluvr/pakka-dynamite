@@ -92,7 +92,7 @@ export function WorkStatus({
                 </p>
               </>
             ) : <p>可应用数量与预计材料变化尚未报告，以本次回执为准。</p>}
-            <p>{view.config.applicationMode === "agent" ? "主动管理模式下，手动应用会保留后台摘要。" : "手动应用会检查主动变更与后台摘要。"}此操作不会触发 Force。</p>
+            <p>{view.config.applicationMode === "only-force-push" ? "主动管理模式下，手动应用会保留后台摘要。" : "手动应用会检查主动变更与后台摘要。"}此操作不会触发 Force。</p>
             <div className="dynamite-inline">
               <button className="dynamite-primary" disabled={!canRun("flush") || eligible === 0 || stale} onClick={() => run("flush")}>按当前策略应用</button>
               <button disabled={!generationEnabled || !canRun("compress") || status.compression === "in flight"} onClick={() => run("compress")}>生成新摘要</button>

@@ -22,7 +22,7 @@ function install(binding, config = {}, extra = {}) {
 		"Public package must install the governed default service",
 	);
 	return dynamite.createDynamite(binding, {
-		config: { ...smallConfig, ...config },
+		config: { applicationMode: "automatic", forceThresholdPercentage: null, ...smallConfig, ...config },
 		...extra,
 	});
 }

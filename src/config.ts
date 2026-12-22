@@ -21,7 +21,7 @@ export type DynamiteConfig = {
 	/** Start async compression runs without waiting for a trigger. */
 	autoCompress: boolean;
 	/** Ordinary triggers apply background P1 only in automatic mode. */
-	applicationMode: "automatic" | "agent";
+	applicationMode: "automatic" | "only-force-push";
 	/** Optional pressure threshold for applying ready material, independent of route admission. */
 	forceThresholdPercentage: number | null;
 	/** Advisory messages; automatic follow-up execution requires explicit host assembly. */
@@ -87,8 +87,8 @@ export const DEFAULT_CONFIG: DynamiteConfig = {
 	// Opt-in because background summaries add provider calls and become candidates
 	// for later request projection.
 	autoCompress: false,
-	applicationMode: "automatic",
-	forceThresholdPercentage: null,
+	applicationMode: "only-force-push",
+	forceThresholdPercentage: 90,
 	sidekick: false,
 	compressionWindowTokens: 20000,
 	compressionMaxWindowTokens: 60000,
@@ -204,8 +204,8 @@ export function normalizeConfig(raw: unknown): {
 	if (input.compressionFormat === "text" || input.compressionFormat === "tool") config.compressionFormat = input.compressionFormat;
 	else if (input.compressionFormat !== undefined) warnings.push("compressionFormat must be text or tool; using default");
 
-	if (input.applicationMode === "automatic" || input.applicationMode === "agent") config.applicationMode = input.applicationMode;
-	else if (input.applicationMode !== undefined) warnings.push("applicationMode must be automatic or agent; using default");
+	if (input.applicationMode === "only-force-push" || input.applicationMode === "automatic") config.applicationMode = input.applicationMode;
+	else if (input.applicationMode !== undefined) warnings.push("applicationMode must be only-force-push or automatic; using default");
 
 	if (input.forceThresholdPercentage === null) config.forceThresholdPercentage = null;
 	else if (typeof input.forceThresholdPercentage === "number" && Number.isFinite(input.forceThresholdPercentage) && input.forceThresholdPercentage > 80 && input.forceThresholdPercentage < 100) config.forceThresholdPercentage = input.forceThresholdPercentage;

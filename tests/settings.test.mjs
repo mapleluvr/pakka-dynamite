@@ -66,6 +66,27 @@ const request = (requestId, version, percentage) => ({
   },
 });
 
+test("read the original agent policy and receipt without modifying the stored version or accepting legacy writes", async () => {
+  const { records } = fixture();
+  const bound = createDynamiteSettings({ records }).bind(target, "owner", () => {});
+  await bound.save(request("first", 0, 40));
+  const get = records.get;
+  records.get = async (...args) => {
+    const record = await get(...args);
+    const config = record.data?.config ?? record.data?.receipt?.config;
+    if (config) Object.assign(config, { applicationMode: "agent", forceThresholdPercentage: null });
+    return record;
+  };
+  for (const snapshot of [await bound.read(), await bound.receipt("first")]) {
+    assert.equal(snapshot.version, 1);
+    assert.equal(snapshot.config.applicationMode, "only-force-push");
+    assert.equal(snapshot.config.forceThresholdPercentage, null);
+  }
+  const legacy = request("legacy", 1, 40);
+  legacy.config.applicationMode = "agent";
+  await assert.rejects(bound.save(legacy), /Invalid/);
+});
+
 test("settings isolate Conversations and preserve exact original receipts across reopen and lost publication", async () => {
   const f = fixture();
   const open = () => createDynamiteSettings({ records: f.records });
