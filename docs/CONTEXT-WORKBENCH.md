@@ -140,6 +140,12 @@ Force 使用本轮投影文本估计与最近实际输入用量的保守开销�
 
 当工具成功后下一步受阻，先回读原结果、检查已采用的摘要与配置。在直连 Client 本次提交的回执中，`generation.status: "blocked"` 可附 `dynamite:capacity-unknown`（缺少可用窗口）或 `dynamite:capacity-exceeded`（预计仍达 Force 线）。已采用的摘要可以与本次拒绝同时成立。只看到通用 blocked 时，需要从原操作核对原因与发送状态；不要再次提交原输入或重做工具。
 
+来源投影的最近用量（`status.occupancy`、游标 `tokensBefore`）不能用于还原这次 Force 估值。容量决策还会计入新增材料和本次整理。
+
+### 版本切换
+
+升级前保留原版本可恢复的一致冷备份，先在副本核对配置、已采用的摘要、原文和未完成工作。旧记录保留原覆盖范围。分段摘要依赖[新版持久化证明](state/persistence.md#存储与提交)；只理解整段的读者可能需要回到更大的原文投影。回退采用匹配版本与冷备份，保全并单独核对备份之后的新工作及外部效果，避免丢失新进展或重复发送。先以支持分段的版本结清或隔离未完成的分段委托。
+
 ## 检索与存储
 
 `service.search({query, mode, limit, maxChars, tokenLimit, cursor, includeResident, kinds, role})` 返回命中附近片段、固定版本、来源关系和 UTF-16 回读坐标。`sourceGroups` 按来源关联本页命中；同源产物不作独立事实计数。`service.expand({id, version, offset, limit, tokenLimit})` 返回有界正文与 nextOffset。Agent 的 `ctx_search` 公开 `query`、`mode`、`limit`、`maxChars`、`tokenLimit`、`cursor` 和 `includeResident`；`kinds`、`role` 是服务端过滤参数。对 P1–P4 命中，展开 hit 本身会读到派生文字。要核对它的依据，从 `hit.sourceRefs` 选择原文引用，仅将其 `id`、`version` 传入 `ctx_expand`，用原文自己的坐标继续阅读。版本或索引视图变化使旧游标失效时，以原查询重新定位。

@@ -14,6 +14,7 @@ import { pairView, pairProjection, type PairSubmission, type PairReceipt } from 
 import { createRequestPlanner } from "./application-policy.ts";
 import { completedCompressionCalls } from "./compression-call-projection.ts";
 import { requestEvidence, planReduction, type ReductionReceipt } from "./step-feedback.ts";
+import { knownWindow, tokenCount } from "./accounting.ts";
 import { estimateMessageTokens, estimateTokens, weightedText } from "./tokenizer.ts";
 import { changeReceipt, resolveCompression, submissionDigest, type CompressionSubmission, type CompressionReceipt } from "./context-change.ts";
 import {
@@ -46,6 +47,7 @@ import {
 import {
 	type BlockRecord,
 	commitBlockIds,
+	encodeRecord,
 	modelTimeline,
 	newRecordId,
 	type ReduceRecord,
@@ -400,7 +402,7 @@ export class DynamiteRuntime {
 		Promise<{snapshot: Snapshot; reason?: Refusal["reason"]}> {
 		const window = snapshot.frame.usage?.contextWindow, threshold = config.forceThresholdPercentage;
 		if (threshold === null) return {snapshot};
-		if (!window || !Number.isFinite(window) || window < 0) return {snapshot,reason:"dynamite:capacity-unknown"};
+		if (!knownWindow(window)) return {snapshot, reason:"dynamite:capacity-unknown"};
 		const over = (value: Snapshot) => this.#requestEstimate(value) >= window * threshold / 100;
 		if (!over(snapshot)) return {snapshot};
 		const applied = await this.#commitTrigger(view, snapshot, "force", surveyFor(snapshot, committedBlocks(snapshot)));
@@ -1367,7 +1369,8 @@ export class DynamiteRuntime {
 			};
 		}
 		// Occupancy is only meaningful once the host has reported a real window.
-		if (usage?.tokens !== undefined && usage.percent !== undefined && usage.contextWindow !== undefined)
+		if (usage && tokenCount(usage.tokens) && knownWindow(usage.contextWindow) &&
+			usage.percent !== undefined && Number.isFinite(usage.percent) && usage.percent >= 0)
 			status.occupancy = {
 				tokens: usage.tokens,
 				percent: usage.percent,
@@ -1632,7 +1635,7 @@ export class DynamiteRuntime {
 				basis: snapshot.frame.basis,
 				artifactKey: snapshot.path,
 				expectedVersion: snapshot.frame.artifacts.version,
-				records,
+				records: records.map(encodeRecord),
 				job,
 				attemptIds,
 				checkpoint,

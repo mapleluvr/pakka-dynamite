@@ -7,6 +7,7 @@
  * ancestor path, preserving branch semantics without a second session tree.
  */
 
+import { createHash } from "node:crypto";
 import { decodePairRecord, type PairRecord } from "./tool-pairs.ts";
 import { decodeArtifacts, type CompactionArtifacts } from "./artifacts.ts";
 
@@ -365,6 +366,23 @@ function parseRun(raw: Record<string, unknown>): RunRecord | undefined {
 	return run;
 }
 
+// An earlier reader compares sourceFingerprint with the hash of the whole
+// span. A split stage must never satisfy that comparison. Keep the exact
+// content hash available to the engine and host after checking the layout.
+export function stageProof(content: string, ids: readonly string[], retained: readonly string[]): string {
+	const layout = createHash("sha256").update(JSON.stringify([content, ids, retained])).digest("hex");
+	return `stage-v1:${content}:${layout}`;
+}
+
+export function encodeRecord(record: StoreRecord): StoreRecord {
+	if (record.type !== "block" || !record.change?.preservedUserIds?.length) return record;
+	if (!record.sourceFingerprint) throw Error("Missing stage source fingerprint");
+	return {
+		...record,
+		sourceFingerprint: stageProof(record.sourceFingerprint, record.originalBlockIds, record.change.preservedUserIds),
+	};
+}
+
 function parseBlock(raw: Record<string, unknown>): BlockRecord | undefined {
 	const id = asString(raw.id);
 	const timestamp = asString(raw.timestamp);
@@ -377,6 +395,14 @@ function parseBlock(raw: Record<string, unknown>): BlockRecord | undefined {
 
 	const originals = asStringArray(raw.originalBlockIds);
 	if (!originals || originals.length === 0) return undefined;
+	let fingerprint = asString(raw.sourceFingerprint);
+	if (fingerprint?.startsWith("stage-v1:")) {
+		const content = fingerprint.split(":")[1];
+		const retained = asStringArray(fields(raw.change)?.preservedUserIds);
+		if (!retained?.length || !/^[a-f0-9]{64}$/.test(content) ||
+			stageProof(content, originals, retained) !== fingerprint) return undefined;
+		fingerprint = content;
+	}
 
 	return {
 		type: "block",
@@ -390,7 +416,7 @@ function parseBlock(raw: Record<string, unknown>): BlockRecord | undefined {
 		verified: raw.verified === true,
 		...(raw.change !== undefined ? { change: structuredClone(raw.change) as BlockRecord["change"] } : {}),
 		...(raw.artifacts !== undefined ? { artifacts: decodeArtifacts(raw.artifacts, [...originals, ...(asStringArray(raw.contextEntryIds) ?? [])]) } : {}),
-		...(raw.sourceFingerprint !== undefined ? { sourceFingerprint: asString(raw.sourceFingerprint) } : {}),
+		...(fingerprint !== undefined ? { sourceFingerprint: fingerprint } : {}),
 		...(raw.sourceContentVersions !== undefined ? { sourceContentVersions: asStringArray(raw.sourceContentVersions) } : {}),
 		...(raw.contextContentVersions !== undefined ? { contextContentVersions: asStringArray(raw.contextContentVersions) } : {}),
 		...(raw.contextEntryIds !== undefined ? { contextEntryIds: asStringArray(raw.contextEntryIds) } : {}),

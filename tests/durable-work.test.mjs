@@ -66,6 +66,54 @@ test("a fixed compression plan commits before provider dispatch", async () => {
 	}
 });
 
+test("a sealed split-stage job reopens with its user turns and no new HTTP", async () => {
+	const f = await fixture("durable-split-adoption", payload => ({
+		text: payload.model.endsWith("-summary") ? SUMMARY : "MAIN",
+	}));
+	const options = { config: { ...smallConfig, autoCompress: false, applicationMode: "agent" } };
+	let service;
+	try {
+		let host = await f.start();
+		await turns(host);
+		let { binding } = activate(host);
+		service = createDynamite({
+			...binding, artifacts: {
+				...binding.artifacts,
+				append() { throw Error("controlled interruption before adoption"); },
+			},
+		}, options);
+		await assert.rejects(service.delegateCompression({
+			id: "split-recovery", tags: "#2-4", instructions: "Keep exact identifiers",
+		}));
+		const [saved] = binding.pendingWork();
+		assert.equal(saved.stage, "resultStored");
+		assert.equal(saved.metadata.schema, "dynamite.compression-work.v2");
+		assert.equal(saved.hasSealedResult, true);
+		const retained = saved.metadata.scope.change.preservedUserIds;
+		assert.equal(retained.length, 1);
+		const count = f.requests.length;
+		const file = host.view().sessionFile;
+		service.dispose();
+		await host.dispose();
+
+		host = await f.start({ reopenSessionFile: file });
+		({ binding } = activate(host));
+		service = createDynamite(binding, options);
+		await service.recover();
+		await service.recover();
+		assert.equal(binding.pendingWork().length, 0);
+		assert.equal((await service.flush()).ok, true);
+		const [receipt] = await service.changes();
+		assert.equal(receipt.state, "applied");
+		assert.deepEqual(receipt.preservedUserIds, retained);
+		assert.equal(f.requests.length, count);
+		assert.equal(f.requests.filter(p => p.model.endsWith("-summary")).length, 1);
+	} finally {
+		service?.dispose();
+		await f.close();
+	}
+});
+
 test("a sealed result resumes local Dynamite adoption with fixed input and no second HTTP", async () => {
 	const f = await fixture("durable-local-adoption", (payload) => ({
 		text: payload.model.endsWith("-summary") ? SUMMARY : "MAIN",

@@ -65,6 +65,8 @@ Use the current frame's visible source order across summary and interaction rang
 
 When Force is enabled, only a missing or invalid context window (`dynamite:capacity-unknown`) or an estimate still at or above the configured threshold (`dynamite:capacity-exceeded`) returns a blocked plan. The latter can follow a committed application. Preserve the **last checked** frame basis and artifact version for the same request. Do not reuse its initial basis after an append. Propagate authority, cancellation, protocol, storage and version failures separately. A blocked plan grants no execution or retry authority.
 
+Store the exact records received by `append`. For a split stage the stored source proof includes the ordered coverage as well as the original content hash. Decoded artifact views and inference scopes retain the content hash. A host must not replace the stored proof with that hash. See the [storage contract](state/persistence.md#存储与提交).
+
 ## Host DTO Mapping
 
 Against the published Strategy API snapshot:

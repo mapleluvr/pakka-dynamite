@@ -1,13 +1,19 @@
 import type { DynamiteConfig } from "./config.ts";
 import type { CompressionScope } from "./ports.ts";
+import { stageProof } from "./store.ts";
 
 export type FixedCompressionScope = Omit<CompressionScope, "basis" | "targetMessages" | "contextMessages">;
 export type CompressionWorkData = {
-	schema: "dynamite.compression-work.v1";
+	schema: "dynamite.compression-work.v1" | "dynamite.compression-work.v2";
+	stageProof?: string;
 	config: DynamiteConfig;
 	nativeCorrections: boolean;
 	scope: FixedCompressionScope;
 };
+export function isCompressionWorkSchema(schema: unknown): schema is CompressionWorkData["schema"] {
+	return schema === "dynamite.compression-work.v1" || schema === "dynamite.compression-work.v2";
+}
+
 /** References and construction inputs are fixed; source bodies stay in host storage. */
 export function compressionWork(
 	scope: CompressionScope,
@@ -15,9 +21,12 @@ export function compressionWork(
 	nativeCorrections: boolean,
 ): CompressionWorkData {
 	const { basis: _basis, targetMessages: _targets, contextMessages: _context, ...fixed } = scope;
+	// A v1 worker must not resume a split stage as a whole-span job.
+	const retained = scope.change?.preservedUserIds;
 	return JSON.parse(
 		JSON.stringify({
-			schema: "dynamite.compression-work.v1",
+			schema: retained?.length ? "dynamite.compression-work.v2" : "dynamite.compression-work.v1",
+			...(retained?.length ? {stageProof: stageProof(scope.targetFingerprint, scope.targetEntryIds, retained)} : {}),
 			config,
 			nativeCorrections,
 			scope: fixed,
@@ -33,7 +42,7 @@ export function readCompressionWork(value: unknown): CompressionWorkData {
 	const strings = (v: unknown): v is string[] =>
 		Array.isArray(v) && v.every((x) => typeof x === "string" && x.length > 0);
 	if (
-		work.schema !== "dynamite.compression-work.v1" ||
+		!isCompressionWorkSchema(work.schema) ||
 		typeof work.nativeCorrections !== "boolean" ||
 		!work.config ||
 		!s ||
@@ -66,5 +75,13 @@ export function readCompressionWork(value: unknown): CompressionWorkData {
 		"contextMessages" in s
 	)
 		throw new Error("Invalid fixed compression work");
+	const retained = s.change?.preservedUserIds;
+	if (retained?.length) {
+		if (work.schema !== "dynamite.compression-work.v2" ||
+			work.stageProof !== stageProof(s.targetFingerprint, s.targetEntryIds, retained))
+			throw Error("Invalid split compression work");
+	} else if (work.schema !== "dynamite.compression-work.v1" || work.stageProof !== undefined) {
+		throw Error("Invalid whole-span compression work");
+	}
 	return structuredClone(work);
 }

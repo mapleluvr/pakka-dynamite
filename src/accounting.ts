@@ -8,6 +8,14 @@
 import type { MessageLike } from "./entries.ts";
 import { estimateMessageTokens, type TokenEstimator } from "./tokenizer.ts";
 
+export function tokenCount(value: unknown): value is number {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function knownWindow(value: unknown): value is number {
+	return tokenCount(value) && value > 0;
+}
+
 /** Provider usage as it appears on an assistant message. */
 export type UsageLike = {
 	input?: number;

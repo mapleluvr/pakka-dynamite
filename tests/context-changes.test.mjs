@@ -4,6 +4,7 @@ import { DynamiteRuntime } from "../src/runtime.ts";
 import { contentFingerprint } from "../src/compressor.ts";
 import { decodeRecords } from "../src/store.ts";
 import { parseTags } from "../src/tags.ts";
+import { compressionWork, readCompressionWork } from "../src/work.ts";
 
 function fixture(config = {}) {
   const entries = Array.from({ length: 24 }, (_, i) => ({
@@ -252,6 +253,27 @@ test("ordinary preview and receipt share a version and distinguish retained back
   assert.equal(again.artifactVersion,r.artifactVersion);
 });
 
+test("a stage proof binds surviving user ids and cannot authorize a legacy whole-span replacement", async () => {
+  const f = fixture();
+  await f.runtime.submitCompression({id:"split",tags:"#2-6",replacementText:"split"}, f.view);
+  const [stored] = f.frame.artifacts.records;
+  const legacyProof = contentFingerprint(f.frame.contextEntries.slice(1,6).flatMap(e=>e.messages));
+  assert.notEqual(stored.sourceFingerprint, legacyProof);
+  assert.equal(decodeRecords([stored])[0].sourceFingerprint, legacyProof);
+  for (const ids of [undefined, [], ["e3"], ["e5","e3"]]) {
+    const changed = structuredClone(stored);
+    changed.change.preservedUserIds = ids;
+    assert.throws(() => decodeRecords([changed]), /invalid|storage/);
+  }
+  await f.runtime.flush(f.view);
+  const reopen = new DynamiteRuntime(f.options);
+  assert.deepEqual((await reopen.projection(f.view)).summaryRanges.map(r=>r.sourceEntryIds),[["e2"],["e4"],["e6"]]);
+
+  const legacy = fixture();
+  await legacy.runtime.submitCompression({id:"plain",tags:"#2",replacementText:"one"}, legacy.view);
+  assert.equal(legacy.frame.artifacts.records[0].sourceFingerprint, contentFingerprint(legacy.frame.contextEntries[1].messages));
+});
+
 test("replacing a stale summary keeps corrected user text currently on the desk", async () => {
   const f = fixture();
   f.seed(1,4,1);
@@ -302,6 +324,26 @@ test("Force cannot relabel a storage failure, revocation, or changed post-write 
   }
 });
 
+test("unknown occupancy preserves the rest of status and valid zero usage", async () => {
+  const f = fixture();
+  for (const invalid of [
+    {contextWindow:0}, {contextWindow:-2}, {contextWindow:Infinity}, {contextWindow:0.5},
+    {percent:NaN}, {percent:Infinity}, {percent:-1}, {tokens:Infinity}, {tokens:-1},
+  ]) {
+    f.frame.usage = {tokens:140, contextWindow:10000, percent:1.4, ...invalid};
+    const status = await f.runtime.status(f.view,{application:true});
+    assert.ok(!("occupancy" in status));
+    assert.equal(status.blocks.count,0);
+    assert.equal(status.application.artifactVersion, "0");
+    assert.deepEqual(JSON.parse(JSON.stringify(status)),status);
+  }
+  for (const percent of [0,101]) {
+    const usage = {tokens:percent*100, contextWindow:10000, percent};
+    f.frame.usage = usage;
+    assert.deepEqual((await f.runtime.status(f.view)).occupancy,usage);
+  }
+});
+
 test("Force refuses a missing model window instead of silently disabling the configured guard", async () => {
   const f=fixture({forceThresholdPercentage:90});delete f.frame.usage.contextWindow;
   const result = await f.runtime.preflight(f.view);
@@ -343,20 +385,26 @@ test("P1 is editable by its reader, never a delegated compression source", async
 test("delegated compression works with background generation disabled and records real usage", async () => {
   const f = fixture({ applicationMode: "agent" });
   let calls = 0;
-  f.options.ports.createJob = () => ({
-    signal: new AbortController().signal,
-    check() {},
-    async infer(request) {
-      calls++;
-      assert.match(request.instructions, /preserve identifiers/);
-      return {
-        text: "Keep exact identifiers and the corrected implementation facts. This is the fixed delegated summary for the selected source range.",
-        model: request.model,
-        attemptId: "attempt-1",
-        usage: { input: 50, output: 20, cacheRead: 0, cacheWrite: 0 },
-      };
-    },
-  });
+  let saved;
+  const originalJob = f.options.ports.createJob;
+  f.options.ports.createJob = scope => {
+    if (!scope.models.length) return originalJob();
+    saved = compressionWork(scope, f.options.config, false);
+    return {
+      signal: new AbortController().signal,
+      check() {},
+      async infer(request) {
+        calls++;
+        assert.match(request.instructions, /preserve identifiers/);
+        return {
+          text: "Keep exact identifiers and the corrected implementation facts. This is the fixed delegated summary for the selected source range.",
+          model: request.model,
+          attemptId: "attempt-1",
+          usage: { input: 50, output: 20, cacheRead: 0, cacheWrite: 0 },
+        };
+      },
+    };
+  };
   const request = {
     id: "delegate",
     tags: "#3-6",
@@ -368,6 +416,16 @@ test("delegated compression works with background generation disabled and record
   });
   assert.equal(receipt.state, "queued");
   assert.equal(calls, 1);
+  assert.equal(saved.schema, "dynamite.compression-work.v2");
+  const restored = readCompressionWork(saved);
+  assert.deepEqual(restored.scope.change.preservedUserIds, ["e3","e5"]);
+  assert.throws(() => readCompressionWork({...saved, schema:"dynamite.compression-work.v1"}), /Invalid/);
+  const damaged = structuredClone(saved);
+  damaged.scope.change.preservedUserIds.pop();
+  assert.throws(() => readCompressionWork(damaged), /Invalid/);
+  const block = f.frame.artifacts.records.find(r=>r.type==="block");
+  assert.notEqual(block.sourceFingerprint, restored.scope.targetFingerprint);
+  assert.equal(decodeRecords([block])[0].sourceFingerprint, restored.scope.targetFingerprint);
   await f.runtime.flush(f.view);
   assert.deepEqual((await f.runtime.projection(f.view)).summaryRanges.map(r=>r.sourceEntryIds), [["e4"],["e6"]]);
   assert.equal(

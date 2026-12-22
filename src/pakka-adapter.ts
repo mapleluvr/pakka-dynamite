@@ -19,8 +19,8 @@ import { contextDocuments } from "./context-documents.ts";
 import { orderedReplacements } from "./projection.ts";
 import { buildSnapshot, candidates } from "./snapshot.ts";
 import type { CompressionSubmission, CompressionReceipt } from "./context-change.ts";
-import { compressionWork, readCompressionWork } from "./work.ts";
-import { billedPromptTokens } from "./accounting.ts";
+import { compressionWork, isCompressionWorkSchema, readCompressionWork } from "./work.ts";
+import { billedPromptTokens, knownWindow, tokenCount } from "./accounting.ts";
 import { parseCompactionSubmission, decodeArtifacts } from "./artifacts.ts";
 import { verifySummary } from "./compressor.ts";
 import { normalizeConfig, type DynamiteConfig } from "./config.ts";
@@ -138,7 +138,9 @@ function toRuntimeFrame(frame: ContextFrame): RuntimeFrame {
 		.flatMap((entry) => entry.messages)
 		.filter((message) => message.role === "assistant")
 		.at(-1);
-	const tokens = billedPromptTokens(latest?.usage);
+	const billed = billedPromptTokens(latest?.usage);
+	const tokens = tokenCount(billed) ? billed : undefined;
+	const contextWindow = knownWindow(frame.model.contextWindow) ? frame.model.contextWindow : undefined;
 	return {
 		basis: frame.basis,
 		lifecycle: {
@@ -164,8 +166,8 @@ function toRuntimeFrame(frame: ContextFrame): RuntimeFrame {
 			.map((entry) => entry.sourceEntryId),
 		usage: {
 			tokens,
-			percent: tokens === undefined ? undefined : (tokens / frame.model.contextWindow) * 100,
-			contextWindow: frame.model.contextWindow,
+			percent: tokens === undefined || contextWindow === undefined ? undefined : (tokens / contextWindow) * 100,
+			contextWindow,
 		},
 		artifacts: {
 			key: artifactKey(frame),
@@ -727,7 +729,7 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 						typeof work.metadata === "object" &&
 						!Array.isArray(work.metadata) &&
 						"schema" in work.metadata &&
-						work.metadata.schema === "dynamite.compression-work.v1",
+						isCompressionWorkSchema(work.metadata.schema),
 				);
 			if (!works.length) return;
 			const restored = [];
