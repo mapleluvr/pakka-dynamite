@@ -1,4 +1,5 @@
 import type { ConversationRef, Runtime, ModelDTO } from "@pakka/agent";
+import { bindPrimary, type Access, type HistoryPort } from "./primary-actions.ts";
 import type { DynamiteService } from "./pakka-adapter.ts";
 import type { Historian, HistorianSnapshot } from "./historian.ts";
 import type { DynamiteStatus } from "./runtime.ts";
@@ -46,6 +47,8 @@ export interface DynamiteWorkbenchView extends DynamiteSettingsSnapshot {
 }
 export interface DynamiteWorkbenchOptions {
   readonly runtime: Runtime;
+  /** Already-bound read port: inspecting work must not prepare execution or resolve credentials. */
+  readonly history?: (target: ConversationRef) => HistoryPort | null;
   /** Host assembles governed services. This port never carries native registries or credentials. */
   readonly resolve: (
     target: ConversationRef,
@@ -105,11 +108,11 @@ export function createDynamiteWorkbench(options: DynamiteWorkbenchOptions) {
     bind(
       target: ConversationRef,
       actorId: string,
-      check: (permission: "read" | "manage") => void,
+      check: Access,
     ) {
       const ref = structuredClone(target);
-      const valid = (permission: "read" | "manage") => {
-        check(permission);
+      const valid: Access = (permission, dispatch) => {
+        check(permission, dispatch);
         if (
           !options.runtime
             .view()
@@ -299,6 +302,7 @@ export function createDynamiteWorkbench(options: DynamiteWorkbenchOptions) {
         receipt: reader.receipt,
         reconcile,
         action,
+        ...bindPrimary(options.runtime, ref, actorId, valid, options.history),
       });
     },
   });

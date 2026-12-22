@@ -1,3 +1,4 @@
+import { primaryActions } from "./src/primary-actions.ts";
 import { fileURLToPath } from "node:url";
 import type {
   BackendModule,
@@ -52,9 +53,10 @@ export function dynamiteWorkbenchService(
     ) {
       if (!target) throw Error("Dynamite requires a Conversation target");
       const person = options.people.current(actor);
-      return options.workbench.bind(target, person.id, (permission) => {
-        check();
-        options.people.check(actor, permission, options.people.resourceId(target));
+      const ref = structuredClone(target);
+      return options.workbench.bind(ref, person.id, (permission, dispatch) => {
+        if (!dispatch) check();
+        options.people.check(actor, permission, options.people.resourceId(ref));
       });
     },
   });
@@ -99,6 +101,7 @@ export const actions: BackendModule["actions"] = Object.freeze({
       throw error;
     }
   },
+  ...primaryActions,
   receipt: async (context, input) => {
     if (!isRecord(input) || typeof input.requestId !== "string")
       throw Error("Invalid original request");

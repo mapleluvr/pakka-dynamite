@@ -1,3 +1,4 @@
+import { workQuery, workOutput, continueInput, sourceInput, sourceOutput } from "../primary-contract.ts";
 import type {
   ExtensionManifest,
   ExtensionAction,
@@ -74,6 +75,9 @@ export const manifest: ExtensionManifest = {
       nullable(receiptSchema),
     ),
     action("run", "manage", "model", actionInput, viewSchema),
+    action("primary-work", "read", "read", workQuery, workOutput),
+    action("history-source", "read", "read", sourceInput, sourceOutput),
+    action("continue-primary", "send", "model", continueInput, workOutput),
   ],
   commands: [
     {

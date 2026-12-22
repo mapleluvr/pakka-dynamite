@@ -84,6 +84,11 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
     >();
     const workbench = createDynamiteWorkbench({
       runtime,
+      history(target) {
+        const row = services.get(target.conversationId);
+        return row?.target.sessionId === target.sessionId && row.target.incarnation === target.incarnation
+          ? row.service : null;
+      },
       resolve: async (target) => {
         const row = services.get(target.conversationId);
         if (!row || row.target.incarnation !== target.incarnation) return null;
@@ -302,9 +307,10 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
         if (!target) throw Error("Dynamite requires a Conversation target");
         const runtime = context.runtimeFor?.(target) ?? context.runtime;
         const person = context.people.current(actor);
-        return get(runtime).workbench.bind(target, person.id, (permission) => {
-          check();
-          context.people.check(actor, permission, context.people.resourceId(target));
+        const ref = structuredClone(target);
+        return get(runtime).workbench.bind(ref, person.id, (permission, dispatch) => {
+          if (!dispatch) check();
+          context.people.check(actor, permission, context.people.resourceId(ref));
         });
       },
     };
