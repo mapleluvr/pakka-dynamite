@@ -1,4 +1,7 @@
 import type { DynamiteWorkbenchView, FlushReceipt } from "../workbench.ts";
+import type { ExtensionServiceBinding } from "@pakka/client/extensions";
+import { PrimaryPanel } from "./PrimaryPanel.tsx";
+import { supports } from "./primary.ts";
 import type { ActionKind } from "./contract.ts";
 import { flushSummary } from "./receipts.ts";
 
@@ -17,8 +20,10 @@ function candidates(c: NonNullable<FlushReceipt["remaining"]>) {
 }
 
 export function WorkStatus({
-  view, receipt, stale, busy, canRun, run, refresh,
+  view, client, unsaved, receipt, stale, busy, canRun, run, refresh,
 }: {
+  client: ExtensionServiceBinding;
+  unsaved: boolean;
   view: DynamiteWorkbenchView;
   receipt: { requestId: string; flush: FlushReceipt } | null;
   stale: boolean;
@@ -32,30 +37,36 @@ export function WorkStatus({
   const eligible = plan && plan.eligible.blockCount + plan.eligible.pairCount + plan.eligible.reduceCount;
   const applied = receipt?.flush.applied;
   const generationEnabled = view.config.enabled && view.config.autoCompress;
+  const interruptionNotice = interruption && (
+    <section className="dynamite-callout" role="status">
+      <h3>{stale && "上次核对 · "}输入已写入（记录 {interruption.entryId}）· {interruption.status === "blocked" ? "生成受阻" : "生成失败"}</h3>
+      <p>
+        {interruption.reason === "capacity-exceeded" ? "容量检查未通过，请核对工作与模型设置。"
+          : interruption.reason === "capacity-unknown" ? "未能确认容量，请核对工作与模型设置。"
+            : "具体原因尚未确认。"}
+        请返回原对话核对工具结果。能否从此处继续尚未确认，请勿重复提交原输入。
+      </p>
+    </section>
+  );
   return (
     <>
       <div className="dynamite-status-heading">
         <h2>工作状态</h2>
         <button disabled={busy} onClick={refresh}>刷新状态</button>
       </div>
-      {interruption && (
-        <section className="dynamite-callout" role="status">
-          <h3>{stale && "上次核对 · "}输入已写入（记录 {interruption.entryId}）· {interruption.status === "blocked" ? "生成受阻" : "生成失败"}</h3>
-          <p>
-            {interruption.reason === "capacity-exceeded" ? "整理后仍超过容量线，请检查上下文策略。"
-              : interruption.reason === "capacity-unknown" ? "无法确认上下文容量，请核对模型窗口。"
-                : "具体原因尚未确认。"}
-            请返回原对话核对工具结果。能否从此处继续尚未确认，请勿重复提交原输入。
-          </p>
-        </section>
-      )}
+      {supports("primary-work")
+        ? <PrimaryPanel client={client} view={view} busy={busy} stale={stale} unsaved={unsaved} fallback={interruptionNotice} />
+        : <>
+            {interruptionNotice}
+            <p>当前版本未提供原工作核对与编号回读。可返回对话查阅消息。</p>
+          </>}
       {receipt && (
         <section className="dynamite-callout" role="status">
           <h3>应用回执 · {flushSummary(receipt.flush)}</h3>
           {receipt.flush.artifactVersion && <p>回执对应整理版本 {receipt.flush.artifactVersion}</p>}
           {applied && <p>摘要 {applied.blockCount} · 工具编辑 {applied.pairCount} · 精简 {applied.reduceCount}</p>}
           {receipt.flush.remaining && <p>当时剩余：{candidates(receipt.flush.remaining)}</p>}
-          {receipt.flush.ok && <p>后续请求是否采用、发出及收到回复，尚未核实。</p>}
+          {receipt.flush.ok && <p>此回执仅确认整理结果。请求采用与发送情况需单独核对。</p>}
           <details>
             <summary>核对应用回执</summary>
             <p>原请求 {receipt.requestId}</p>

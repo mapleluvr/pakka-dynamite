@@ -9,6 +9,8 @@ import {
 import type { DynamiteWorkbenchView, FlushReceipt } from "../workbench.ts";
 import type { DynamiteConfig } from "../config.ts";
 import { WorkStatus, workNames } from "./WorkStatus.tsx";
+import { PrimaryPanel } from "./PrimaryPanel.tsx";
+import { supports } from "./primary.ts";
 import { checkSave, readSave, resolveRun, type WorkRequest } from "./receipts.ts";
 import type { DynamiteSettingsReceipt, HistorianConfiguration } from "../settings.ts";
 import {
@@ -497,28 +499,37 @@ function ConversationSettings({ ui, bindings }: Props) {
       if (!ui.signal.aborted) setError(failure(reason));
     }
   }
+  const heading = (
+    <header className="dynamite-heading">
+      <Gear />
+      <div>
+        <h1>Dynamite</h1>
+        {target && <p>Conversation {target.conversationId} · 所属 Session：{target.sessionId}</p>}
+      </div>
+      <button disabled={!ui.resource} onClick={returnToConversation}>返回对话</button>
+    </header>
+  );
   if (!view || !draft)
     return (
       <div className="dynamite-page">
-        <p role={error ? "alert" : "status"}>
-          {error || "正在读取 Dynamite 配置…"}
-        </p>
-        {error && ui.resource && <button onClick={returnToConversation}>返回对话</button>}
+        {heading}
+        <div className="dynamite-layout">
+          <div className="dynamite-content dynamite-fallback">
+            {!error ? <p role="status">正在读取 Dynamite 配置…</p> : <>
+              <h2>工作状态</h2>
+              <p role="alert">暂时无法读取设置。请返回原对话重新打开，或核对当前访问权限。</p>
+              <details><summary>查看原因</summary><p>{error}</p></details>
+              {target && supports("primary-work") && (
+                <PrimaryPanel client={bindings} busy={false} stale unsaved={false} fallback={null} />
+              )}
+            </>}
+          </div>
+        </div>
       </div>
     );
   return (
     <div className="dynamite-page">
-      <header className="dynamite-heading">
-        <Gear />
-        <div>
-          <h1>Dynamite</h1>
-          <p>
-            Conversation {view.target.conversationId} · 所属 Session：
-            {view.target.sessionId}
-          </p>
-        </div>
-        <button disabled={!ui.resource} onClick={returnToConversation}>返回对话</button>
-      </header>
+      {heading}
       <div className="dynamite-layout">
         <nav aria-label="Dynamite 设置分组">
           {Object.entries(label).map(([id, title]) => (
@@ -575,7 +586,7 @@ function ConversationSettings({ ui, bindings }: Props) {
                   <option value="agent">由 Agent 主动管理</option>
                 </select>
               </Field>
-              <Field title="Force-Compact 线" description="预计请求达到该比例时应用一轮就绪摘要；仍超限会暂停请求并说明原因。留空沿用宿主溢出处理。">
+              <Field title="Force-Compact 线" description="预计请求达到该比例时，额外尝试应用就绪材料。留空关闭此策略。此处不设置输入硬上限，也不授权裁切。">
                 <input aria-label="Force-Compact 线" type="number" min="81" max="99" step="1" placeholder="未启用" value={draft.forceThresholdPercentage??""} disabled={!editable} onChange={event=>change("forceThresholdPercentage",event.target.value===""?null:Number(event.target.value))}/>
               </Field>
               <Field title="上下文整理提示" description="接近水位线或获准材料需要整理时提示 Agent。主动唤起后续 turn 由宿主另外装配。">
@@ -645,7 +656,7 @@ function ConversationSettings({ ui, bindings }: Props) {
                     }
                   />
                 )}
-                <p>使用最近一次实际输入用量，缺少报告时不推算触发。</p>
+                <p>日常整理参考最近报告的输入用量。此阈值不限制发送，也不授权裁切。</p>
               </section>
               <section className="dynamite-setting">
                 <h3>最近内容保护</h3>
@@ -994,7 +1005,8 @@ function ConversationSettings({ ui, bindings }: Props) {
             </section>
           ))}
           {tab === "status" && (
-            <WorkStatus view={view} receipt={view.canConfigure ? lastFlush : null} stale={stale} busy={busy} canRun={canRun} run={action}
+            <WorkStatus view={view} client={bindings} unsaved={dirty || !!pending || !!conflict}
+              receipt={view.canConfigure ? lastFlush : null} stale={stale} busy={busy} canRun={canRun} run={action}
               refresh={async () => {
                 setBusy(true);
                 setError("");
