@@ -14,6 +14,8 @@ description: Use Dynamite context tools to resume work, recover original evidenc
 3. 命中原文时，把 hit 的 `id`、`version` 和 `readHint` 中的 `offset`、`tokenLimit` 传给 `ctx_expand`。预算按整个工具 JSON 计算，`estimated` 标注估算；可按 `estimatedEnd` 判断范围、调整预算。已知当前编号可用 `ctx_expand({"tag":25,"tokenLimit":512})`。命中派生产物时，这组字段展开的是产物本身；要核对事实，从 `hit.sourceRefs` 选一条引用，把它的 `id`、`version` 传给 `ctx_expand`，从原文开头读。原文和产物各有自己的 UTF-16 坐标。沿 `nextOffset` 续读；若索引尚未覆盖下一段（`complete: false` 且偏移未推进），等回填后再读。
 4. 区分原文、P1 摘要、P2 图、P3 注释和 P4 线索。同源结果是同一来源的多种表示。`resident` 标记请求驻留；派生 hit 的 `sourceStatus` 表示生成时的来源版本现在是否仍匹配。`sourceRefs` 指向当前可定位的原文版本：若为 `stale`，不可把今天读到的内容当作生成时的原文。即使版本匹配，也要用后续事实判断结论是否仍适用。Book 通过已有 Book 工具按自身权限读取。
 
+看到 `[History Cut]` 时，早期部分材料已退出当前请求。先确认最新用户指令和纠偏；需要细节时按标记用 `ctx_search` 定位、`ctx_expand` 小段回读。编号区间可能包含仍驻留的材料。核对先前工具的效果时读原回执，避免重做。
+
 ## 管理实际上下文
 
 - 看到 `pending edits may apply soon` 时评估当前任务。`ready` 仍占输入，`target max` 是目标可调上限。正常整理即可继续时保持安静。若当前水位迫使你反复回读、拆开必要对照，可向用户建议合适的更高目标，说明理由和额外输入成本。由用户调整，生效前按原设置继续工作。

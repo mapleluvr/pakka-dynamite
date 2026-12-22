@@ -51,7 +51,7 @@ const hostPlan = {
 	status: result.status === "disabled" ? "disabled" : "apply",
 	basis: result.basis,
 	patches: contentOnlyPatchesFromSameFrame(result.entryPatches),
-	replacements: orderAndCheckAgainstFrame([...summaries, ...(result.spentCalls ?? [])]),
+	replacements: orderAndCheckAgainstFrame([...summaries, ...(result.spentCalls ?? []), ...(result.historyRanges ?? [])]),
 };
 ```
 
@@ -62,6 +62,12 @@ Use the current frame's visible source order across summary and interaction rang
 Force allows one extra application of ready edits, including background summaries. An unavailable window skips the percentage comparison. Check the explicit route limit against the encoded request separately. Propagate authority, cancellation, storage and version failures at their own boundaries.
 
 Store the exact records received by `append`. For a split stage the stored source proof includes the ordered coverage as well as the original content hash. Decoded artifact views and inference scopes retain the content hash. A host must not replace the stored proof with that hash. See the [storage contract](state/persistence.md#存储与提交).
+
+### Optional primary request ports
+
+A projector can accept a third argument, an async preview of an apply plan. The host binds each preview to one request, work, protected entries, route, model policy and artifact basis. It returns a fingerprint, protocol coverage, measured input, reliable lower bound, native output, explicit input limit and optional one-use Cut target. No preview dispatches or adopts a Cut. After any new ordinary adoption, re-encode against its confirmed basis. Native output may change when Pi recalculates its clamp. The host rechecks the final payload and route before committing the selected `adoption` against the current journal version. A refusal retains the whole plan for the native gate and an optional `projectionReason`. Hosts without preview use ordinary projection and Force; they receive no new automatic Cut.
+
+The Conversation actions are version 1. `primary-work` takes zero or more of `workId`, `receiptId`, `continuationId` (all supplied IDs must match). With no IDs it asks for the latest work. Distinguish unavailable, available with null work, and a work with optional per-list `omitted` counts. `history` independently addresses the current branch. `history-source` reads `{version, tag, offset?}` with a UTF-16 offset; follow `nextOffset` until null. Use the passive `prepareHistory` port when available. `continue-primary` takes `{workId, revision, continuationId, cut?:true}`. Keep the original continuation ID for read-only reconciliation. Work visibility does not grant execution authority. Recheck read, send and (for Cut) manage against the target before publication and dispatch; the host owns exclusive admission. See [action schemas](../src/primary-contract.ts).
 
 ## Host DTO Mapping
 
@@ -97,6 +103,8 @@ For an aligned request, `spentCallRanges` checks applied marks, the exact curren
 ## Request-bound application scheduling
 
 `@pakka/dynamite/application-policy` provides the standalone `createRequestPlanner()` adapter, lower-level `createApplicationPlanner()` and `pressureFor()`. Use one instance per conversation, at the primary request boundary only. Compute current and candidate projections from the same authorized frame, selected ready blocks and countable targets. Include the cost of whole retained calls, replacement text, placeholders and restored residual sources. Pass model-visible material text, a fallback weight and optionally a local counter. Keys and counts cache one frame; the planner stores no raw bodies. A decision confers no authority. The host must still revalidate and commit via the ordinary writer before using the projected saving.
+
+`status({application:true})` uses the same material rules with a fresh local cache. The optional `feedback.countText` is a host-supplied SDK callback; default product assembly keeps heuristic weights. Route admission measures the final encoding separately. Never subtract an estimated saving from an already re-encoded request.
 
 `RuntimeFrame.planning` may supply a route scope, prompt-only usage flag and local counting/trust callbacks. Change scope on host-visible route, policy, deployment or loadout changes. `requestEvidence(entries, trustUsage)` on the feedback subpath reports the latest successful assistant identity even when accounting is unavailable. Only explicitly trusted complete prompt usage may calibrate a declared window; two or more recent comparable differences enable growth forecasting. Do not pass secrets as scope labels or send material to a remote counter. Recreate observations after lifecycle replacement.
 
