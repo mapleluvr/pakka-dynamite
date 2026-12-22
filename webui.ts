@@ -17,6 +17,7 @@ import {
   receiptSchema,
   nullable,
   actionInput,
+  actionResultSchema,
 } from "./src/webui/contract.ts";
 import {
   DynamiteSettingsError,
@@ -35,6 +36,8 @@ export type {
   DynamiteBinding,
   DynamiteWorkbenchClient,
   DynamiteWorkbenchView,
+  ActionReceipt,
+  FlushReceipt,
 } from "./src/workbench.ts";
 export const dynamiteExtensionRoot = fileURLToPath(
   new URL(".", import.meta.url),
@@ -64,34 +67,30 @@ export function dynamiteWorkbenchService(
 const value = (schema: Parameters<typeof decodeValue>[0], raw: unknown) =>
   decodeValue(schema, JSON.parse(JSON.stringify(raw)));
 export const actions: BackendModule["actions"] = Object.freeze({
-  view: async (context, input) =>
-    value(
-      viewSchema,
-      await context
-        .service<DynamiteWorkbenchClient>("dynamite")
-        .read(
-          isRecord(input) && typeof input.modelQuery === "string"
-            ? input.modelQuery
-            : "",
-        ),
-    ),
+  view: async (context, input) => {
+    const client = context.service<DynamiteWorkbenchClient>("dynamite");
+    const snapshot = await client.read(
+      isRecord(input) && typeof input.modelQuery === "string" ? input.modelQuery : "",
+    );
+    client.check("read");
+    return value(viewSchema, snapshot);
+  },
   save: async (context, raw) => {
     const input = decodeValue(saveSchema, raw);
     if (!isRecord(input) || typeof input.expectedVersion !== "number")
       throw Error("Invalid save input");
+    const client = context.service<DynamiteWorkbenchClient>("dynamite");
     try {
-      return value(saveResultSchema, {
-        kind: "saved",
-        receipt: await context
-          .service<DynamiteWorkbenchClient>("dynamite")
-          .save({
-            requestId: context.requestId,
-            expectedVersion: input.expectedVersion,
-            config: validateDynamiteConfig(input.config),
-            history: validateHistorianConfiguration(input.history),
-          }),
+      const receipt = await client.save({
+        requestId: context.requestId,
+        expectedVersion: input.expectedVersion,
+        config: validateDynamiteConfig(input.config),
+        history: validateHistorianConfiguration(input.history),
       });
+      client.check("manage");
+      return value(saveResultSchema, { kind: "saved", receipt });
     } catch (error) {
+      client.check("manage");
       if (error instanceof DynamiteSettingsError && error.code !== "unknown")
         return value(saveResultSchema, {
           kind: "rejected",
@@ -105,22 +104,18 @@ export const actions: BackendModule["actions"] = Object.freeze({
   receipt: async (context, input) => {
     if (!isRecord(input) || typeof input.requestId !== "string")
       throw Error("Invalid original request");
-    return value(
-      nullable(receiptSchema),
-      await context
-        .service<DynamiteWorkbenchClient>("dynamite")
-        .receipt(input.requestId),
-    );
+    const client = context.service<DynamiteWorkbenchClient>("dynamite");
+    const receipt = await client.receipt(input.requestId);
+    client.check("read");
+    return value(nullable(receiptSchema), receipt);
   },
   reconcile: async (context, input) => {
     if (!isRecord(input) || typeof input.requestId !== "string")
       throw Error("Invalid original request");
-    return value(
-      nullable(receiptSchema),
-      await context
-        .service<DynamiteWorkbenchClient>("dynamite")
-        .reconcile(input.requestId),
-    );
+    const client = context.service<DynamiteWorkbenchClient>("dynamite");
+    const receipt = await client.reconcile(input.requestId);
+    client.check("manage");
+    return value(nullable(receiptSchema), receipt);
   },
   run: async (context, raw) => {
     const input = decodeValue(actionInput, raw);
@@ -136,9 +131,21 @@ export const actions: BackendModule["actions"] = Object.freeze({
       kind !== "history-disable"
     )
       throw Error("Invalid Dynamite action");
-    return value(
-      viewSchema,
-      await context.service<DynamiteWorkbenchClient>("dynamite").action(kind),
-    );
+    const client = context.service<DynamiteWorkbenchClient>("dynamite");
+    const result = await client.action(kind);
+    client.check("manage");
+    if (result.kind !== "flush") return value(actionResultSchema, result);
+    const { ok, message, artifactVersion, applied, remaining } = result.flush;
+    return value(actionResultSchema, {
+      target: result.target,
+      kind: result.kind,
+      flush: {
+        ok,
+        message: message.length > 4096 ? message.slice(0, 4095) + "…" : message,
+        artifactVersion,
+        applied: applied && { ...applied, blockIds: applied.blockIds.slice(0, 128) },
+        remaining,
+      },
+    });
   },
 });

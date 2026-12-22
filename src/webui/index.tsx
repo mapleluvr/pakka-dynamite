@@ -6,14 +6,21 @@ import {
   isRecord,
   type ExtensionJson,
 } from "@pakka/protocol/extensions";
-import type { DynamiteWorkbenchView } from "../workbench.ts";
+import type { DynamiteWorkbenchView, FlushReceipt } from "../workbench.ts";
 import type { DynamiteConfig } from "../config.ts";
-import type { HistorianConfiguration } from "../settings.ts";
+import { WorkStatus, workNames } from "./WorkStatus.tsx";
+import { PrimaryPanel } from "./PrimaryPanel.tsx";
+import { supports } from "./primary.ts";
+import { checkSave, readSave, resolveRun, type WorkRequest } from "./receipts.ts";
+import type { DynamiteSettingsReceipt, HistorianConfiguration } from "../settings.ts";
 import {
   configSchema,
+  sameTarget,
+  targetSchema,
   viewSchema,
   saveSchema,
-  saveResultSchema,
+  actionKinds,
+  type ActionKind,
   receiptSchema,
   nullable,
   historyConfigSchema,
@@ -21,6 +28,7 @@ import {
 
 type Props = UiViewProps<ExtensionServiceBinding>;
 type Pending = {
+  target?: ExtensionServiceBinding["target"];
   requestId: string;
   config: DynamiteConfig;
   history: HistorianConfiguration | null;
@@ -40,6 +48,8 @@ const label: Record<string, string> = {
   history: "History Book",
   status: "工作状态",
 };
+const denied = (error: unknown) =>
+  !!error && typeof error === "object" && "outcome" in error && error.outcome === "denied";
 const failure = (error: unknown) =>
   error instanceof Error ? error.message : "操作结果暂不可确认";
 const asJson = (value: unknown): ExtensionJson =>
@@ -47,6 +57,10 @@ const asJson = (value: unknown): ExtensionJson =>
 function readView(raw: unknown): DynamiteWorkbenchView {
   // SAFETY: the closed wire schema checks each transmitted identity, configuration, model and status field.
   return decodeValue(viewSchema, raw) as unknown as DynamiteWorkbenchView;
+}
+function readTarget(raw: unknown) {
+  // SAFETY: only the five closed AgentRef fields reach an operation lookup.
+  return decodeValue(targetSchema, raw) as unknown as NonNullable<ExtensionServiceBinding["target"]>;
 }
 function readConfig(raw: unknown): DynamiteConfig {
   // SAFETY: the closed configuration schema checks every value and optional key before accepting local storage.
@@ -88,11 +102,22 @@ function Field({
     </div>
   );
 }
-export function DynamiteSettings({ ui, bindings }: Props) {
-  const target = bindings.target,
-    key = target
-      ? `pakka.dynamite.${target.sessionId}.${target.conversationId}`
-      : "";
+export function DynamiteSettings(props: Props) {
+  const { ui, bindings } = props;
+  const identity = JSON.stringify([ui.instanceId, bindings.serverId, bindings.personId, bindings.target]);
+  return <ConversationSettings key={identity} {...props} />;
+}
+
+function ConversationSettings({ ui, bindings }: Props) {
+  const target = bindings.target;
+  const scope = JSON.stringify([bindings.personId, target?.sessionId, target?.conversationId]);
+  const key = target ? "pakka.dynamite.draft." + scope : "";
+  const workKey = "pakka.dynamite.work." + scope;
+  const lastKey = "pakka.dynamite.flush." + scope;
+  const [unconfirmed, setUnconfirmed] = useState<WorkRequest[]>([]);
+  const [lastFlush, setLastFlush] = useState<{ requestId: string; flush: FlushReceipt } | null>(null);
+  const [stale, setStale] = useState(false);
+  const [stored, setStored] = useState<DynamiteSettingsReceipt | null>(null);
   const [view, setView] = useState<DynamiteWorkbenchView | null>(null),
     [draft, setDraft] = useState<DynamiteConfig | null>(null),
     [tab, setTab] = useState("policy"),
@@ -103,36 +128,29 @@ export function DynamiteSettings({ ui, bindings }: Props) {
     [conflict, setConflict] = useState<DynamiteWorkbenchView | null>(null),
     [query, setQuery] = useState("");
   const [history, setHistory] = useState<HistorianConfiguration | null>(null);
-  const draftRef = useRef(draft),
-    version = useRef(0),
-    abort = useRef<AbortController | null>(null);
-  draftRef.current = draft;
-  async function call(
-    action: string,
-    input: ExtensionJson,
-    requestId?: string,
-  ) {
-    const result = await bindings.call(action, input, {
-      ...(requestId ? { requestId } : {}),
-      signal: AbortSignal.any([ui.signal, bindings.signal]),
-    });
+  const version = useRef(0);
+  const lifetime = useRef<AbortController | null>(null);
+  function signal() {
+    const signals = [ui.signal, bindings.signal];
+    if (lifetime.current) signals.push(lifetime.current.signal);
+    return AbortSignal.any(signals);
+  }
+  async function call(action: string, input: ExtensionJson) {
+    const active = signal();
+    const result = await bindings.call(action, input, { signal: active });
+    active.throwIfAborted();
     if (result.state !== "done") throw Error("操作结果未知，请按原请求核对");
     return result.value;
   }
   async function read() {
     const result = readView(await call("view", { modelQuery: query }));
-    if (
-      !target ||
-      result.target.sessionId !== target.sessionId ||
-      result.target.conversationId !== target.conversationId ||
-      result.target.incarnation !== target.incarnation
-    )
+    if (!target || !sameTarget(result.target, target))
       throw Error("Conversation 身份已改变");
     return result;
   }
   useEffect(() => {
     const c = new AbortController();
-    abort.current = c;
+    lifetime.current = c;
     void (async () => {
       try {
         const current = await read();
@@ -143,11 +161,29 @@ export function DynamiteSettings({ ui, bindings }: Props) {
         let restored: DynamiteConfig | null = null;
         try {
           const raw = JSON.parse(sessionStorage.getItem(key) ?? "null");
+          if (!raw && target) {
+            // Legacy drafts have no actor identity. Keep their content untouched;
+            // only a verified original operation may restore a pending save.
+            const legacy = JSON.parse(sessionStorage.getItem(`pakka.dynamite.${target.sessionId}.${target.conversationId}`) ?? "null");
+            const old = legacy?.pending;
+            if (typeof old?.requestId === "string" && Number.isSafeInteger(old.expectedVersion)) {
+              const request = { requestId: old.requestId, expectedVersion: old.expectedVersion, target };
+              const result = await checkSave(bindings, request, signal()).catch(() => null);
+              if (c.signal.aborted) return;
+              if (result?.kind === "stored") {
+                setStored(result.receipt);
+                setPending({ ...request, config: result.receipt.config, history: result.receipt.history });
+              } else if (result?.kind === "saved") {
+                setMessage(`已核实原保存版本 ${result.receipt.version}，当前为版本 ${current.version}`);
+              } else if (result?.kind === "rejected") setMessage(result.message);
+              else setMessage("旧版保存结果暂时无法核实。请先检查当前配置，原副本已保留。");
+            } else if (legacy?.config) setMessage("旧版副本未标注所属账号，已保留。当前显示服务端配置。");
+          }
           if (raw?.config) {
             restored = readConfig(raw.config);
             if (Object.hasOwn(raw, "history"))
               setHistory(readHistory(raw.history));
-            if (raw.version !== current.version) setConflict(current);
+            if (!raw.pending && raw.version !== current.version) setConflict(current);
           }
           if (raw?.pending) {
             const p = raw.pending;
@@ -155,34 +191,66 @@ export function DynamiteSettings({ ui, bindings }: Props) {
               typeof p.requestId === "string" &&
               Number.isSafeInteger(p.expectedVersion)
             )
-              setPending({ ...p, config: readConfig(p.config) });
+              setPending({
+                requestId: p.requestId, expectedVersion: p.expectedVersion,
+                target: readTarget(p.target), config: readConfig(p.config), history: readHistory(p.history),
+              });
           }
         } catch {
           setMessage("本机编辑副本无法读取，已载入服务端配置");
         }
         setDraft(restored ?? current.config);
+        try {
+          const list: unknown = JSON.parse(sessionStorage.getItem(workKey) ?? "[]");
+          if (Array.isArray(list)) {
+            const requests: WorkRequest[] = [];
+            for (const kind of actionKinds) {
+              const saved = list.find(row => row?.kind === kind);
+              if (typeof saved?.requestId === "string" && saved.requestId.length <= 256)
+                requests.push({ kind, requestId: saved.requestId, target: readTarget(saved.target) });
+            }
+            const previous = current.canConfigure && !requests.some(r => r.kind === "flush")
+              ? JSON.parse(sessionStorage.getItem(lastKey) ?? "null") : null;
+            if (requests.length || previous) {
+              setUnconfirmed(requests);
+              if (requests.length) setTab("status");
+              setBusy(true);
+              try {
+                const unresolved: WorkRequest[] = [];
+                for (const request of requests) {
+                  if (c.signal.aborted) return;
+                  if (!await resolveWork(request, "check")) unresolved.push(request);
+                }
+                if (c.signal.aborted) return;
+                if (requests.length) remember(unresolved);
+                if (previous?.kind === "flush" && typeof previous.requestId === "string") {
+                  const original = { kind: "flush" as const, requestId: previous.requestId, target: readTarget(previous.target) };
+                  if (!await resolveWork(original, "check") && !c.signal.aborted)
+                    setMessage("上次应用回执暂时无法读取，请重新打开核对");
+                }
+              } finally {
+                if (!c.signal.aborted) setBusy(false);
+              }
+            }
+          }
+        } catch {
+          setMessage("无法读取待核对操作，请先核实上次结果");
+        }
       } catch (reason) {
         if (!c.signal.aborted) setError(failure(reason));
       }
     })();
     return () => c.abort();
   }, [ui, bindings, key]);
-  useEffect(() => {
+  function cacheDraft(request: Pending | null) {
     if (!draft || !key) return;
     try {
-      sessionStorage.setItem(
-        key,
-        JSON.stringify({
-          config: draft,
-          history,
-          version: version.current,
-          pending,
-        }),
-      );
+      sessionStorage.setItem(key, JSON.stringify({ config: draft, history, version: version.current, pending: request }));
     } catch {
-      setMessage("本机编辑副本未能保存；离开页面前请保存配置");
+      setMessage("本机编辑副本未能保存；离开页面前请核对结果");
     }
-  }, [draft, history, pending, key]);
+  }
+  useEffect(() => cacheDraft(pending), [draft, history, pending, key]);
   useEffect(() => {
     if (!view) return;
     let active = true;
@@ -229,20 +297,49 @@ export function DynamiteSettings({ ui, bindings }: Props) {
     setDraft(current.config);
     setHistory(current.history);
     setPending(null);
+    setStored(null);
     setConflict(null);
     setMessage("已保存配置");
   }
+  async function finishSave(receipt: DynamiteSettingsReceipt) {
+    if (!view) return;
+    const { config, history, version } = receipt;
+    accept(view.version > version ? view : { ...view, config, history, version });
+    if (view.version > version) setMessage(`已核实保存版本 ${version}，上次读取的是版本 ${view.version}`);
+    try {
+      const current = await read();
+      accept(current);
+      setStale(false);
+      if (current.version !== version) setMessage(`已保存版本 ${version}，当前为版本 ${current.version}`);
+    } catch (reason) {
+      refreshFailed(reason);
+    }
+  }
+
+  async function verifySave(request: Pending) {
+    const result = await checkSave(bindings, request, signal());
+    if (!result) {
+      setError("尚未找到原保存回执，请稍后再次核对");
+    } else if (result.kind === "stored") {
+      setStored(result.receipt);
+    } else if (result.kind === "saved") {
+      await finishSave(result.receipt);
+    } else {
+      setPending(null);
+      setError(result.message);
+      await refresh();
+    }
+  }
+
   async function save() {
-    if (!view || !draft || !dirty || pending) return;
+    if (!target || !view || !draft || !dirty || pending) return;
     if (
       draft.autoCompress &&
       !view.config.autoCompress &&
-      !window.confirm(
-        "开启自动生成摘要后，将按阈值发起压缩模型调用。确认开启？",
-      )
-    )
-      return;
+      !window.confirm("开启自动生成摘要后，将按阈值发起压缩模型调用。确认开启？")
+    ) return;
     const request = {
+      target,
       requestId: crypto.randomUUID(),
       expectedVersion: version.current,
       config: structuredClone(draft),
@@ -251,54 +348,31 @@ export function DynamiteSettings({ ui, bindings }: Props) {
     setBusy(true);
     setError("");
     try {
+      let input: ExtensionJson;
       try {
-        decodeValue(
-          saveSchema,
-          asJson({
-            config: request.config,
-            history: request.history,
-            expectedVersion: request.expectedVersion,
-          }),
-        );
+        input = decodeValue(saveSchema, asJson({
+          config: request.config, history: request.history, expectedVersion: request.expectedVersion,
+        }));
       } catch {
         throw new SaveRefused("请检查数值范围和必填项");
       }
+      cacheDraft(request);
       setPending(request);
-      const result = decodeValue(
-        saveResultSchema,
-        await call(
-          "save",
-          asJson({
-            config: request.config,
-            history: request.history,
-            expectedVersion: request.expectedVersion,
-          }),
-          request.requestId,
-        ),
-      );
-      if (isRecord(result) && result.kind === "rejected")
-        throw new SaveRefused(
-          result.code === "conflict"
-            ? "配置版本已更新，请核对后保存"
-            : String(result.message),
-        );
-      accept(await read());
+      const active = signal();
+      const op = await bindings.call("save", input, { requestId: request.requestId, signal: active });
+      active.throwIfAborted();
+      const result = readSave(bindings, request, op);
+      if (!result) throw Error("保存结果未知");
+      if (result.kind === "rejected")
+        throw new SaveRefused(result.code === "conflict" ? "配置版本已更新，请核对后保存" : result.message);
+      await finishSave(result.receipt);
     } catch (reason) {
-      if (
-        reason instanceof SaveRefused ||
-        (reason &&
-          typeof reason === "object" &&
-          "outcome" in reason &&
-          reason.outcome === "denied")
-      )
+      if (reason instanceof SaveRefused || denied(reason)) {
         setPending(null);
-      setError(failure(reason));
-      try {
-        const current = await read();
-        setView(current);
-        if (current.version !== request.expectedVersion) setConflict(current);
-      } catch {
-        setMessage("服务暂不可得，保留原请求待核对");
+        setError(failure(reason));
+        await refresh();
+      } else if (!signal().aborted) {
+        await verifySave(request).catch(() => setError("保存结果待核对，请保留原请求"));
       }
     } finally {
       setBusy(false);
@@ -309,58 +383,86 @@ export function DynamiteSettings({ ui, bindings }: Props) {
     setBusy(true);
     setError("");
     try {
-      const operation = await bindings.operationByRequest(pending.requestId);
-      if (
-        operation.state === "done" &&
-        isRecord(operation.value) &&
-        operation.value.kind === "rejected"
-      ) {
-        const current = await read();
-        setView(current);
-        setPending(null);
-        if (current.version !== pending.expectedVersion) setConflict(current);
-        setError(String(operation.value.message));
-        return;
-      }
-      const receipt = decodeValue(
-        nullable(receiptSchema),
-        await call("reconcile", { requestId: pending.requestId }),
-      );
-      if (receipt) {
-        accept(await read());
-      } else {
-        const current = await read();
-        setView(current);
-        if (current.version !== pending.expectedVersion) {
-          setConflict(current);
-          setPending(null);
-          setMessage("保存遇到版本冲突，请核对最新配置");
-        } else setMessage("尚未找到原保存回执，请稍后再次核对");
-      }
+      if (!stored) return await verifySave(pending);
+      const receipt = decodeValue(nullable(receiptSchema), await call("reconcile", { requestId: stored.requestId }));
+      if (!isRecord(receipt) || receipt.requestId !== stored.requestId || receipt.actorId !== bindings.personId ||
+          receipt.version !== stored.version || !isRecord(receipt.target) ||
+          receipt.target.sessionId !== target?.sessionId || receipt.target.conversationId !== target?.conversationId)
+        throw Error("未能确认应用结果，请核对原配置");
+      await finishSave(stored);
     } catch (reason) {
       setError(failure(reason));
     } finally {
       setBusy(false);
     }
   }
-  async function action(kind: string) {
-    if (!editable) return;
-    if (
-      kind === "compress" &&
-      !window.confirm("生成新摘要会发起模型调用。继续？")
-    )
-      return;
+
+  function refreshFailed(reason: unknown) {
+    if (denied(reason)) {
+      setView(null);
+      setError("原对话访问受限，请返回对话重新打开");
+    } else {
+      setStale(true);
+      setError("刷新失败，请稍后再试。已取得的回执仍可核对。");
+    }
+  }
+  async function refresh() {
+    try {
+      const current = await read();
+      setView(current);
+      setStale(false);
+      if (current.version !== version.current && !pending) setConflict(current);
+    } catch (reason) {
+      refreshFailed(reason);
+    }
+  }
+  function remember(requests: WorkRequest[]) {
+    setUnconfirmed(requests);
+    try {
+      sessionStorage.setItem(workKey, JSON.stringify(requests));
+    } catch {
+      setMessage("未能保留操作编号，请在本页核对结果");
+    }
+  }
+  function canRun(kind: ActionKind) {
+    return editable && !unconfirmed.some(item => item.kind === kind);
+  }
+  async function resolveWork(request: WorkRequest, mode: "run" | "check") {
+    const active = signal();
+    const receipt = await resolveRun(bindings, request, mode, active);
+    if (!receipt || active.aborted) return false;
+    if (receipt.kind === "flush") {
+      setLastFlush({ requestId: request.requestId, flush: receipt.flush });
+      try {
+        // Keep only the original lookup identity; reauthorize the result on reopen.
+        sessionStorage.setItem(lastKey, JSON.stringify(request));
+      } catch {
+        setMessage("上次应用编号未能保存，请在本页核对");
+      }
+    } else setMessage(`已收到「${workNames[receipt.kind]}」回执`);
+    return true;
+  }
+  async function action(kind: ActionKind, original?: WorkRequest) {
+    if (busy || (!original && !canRun(kind))) return;
+    if (!original && kind === "compress" && !window.confirm("尝试生成新摘要可能调用模型。继续？")) return;
+    const request = original ?? { kind, requestId: crypto.randomUUID(), target };
+    const others = unconfirmed.filter(item => item.kind !== kind);
+    if (!original) {
+      remember([...others, request]);
+      if (kind === "flush") setLastFlush(null);
+    }
     setBusy(true);
     setError("");
-    const requestId = crypto.randomUUID();
     try {
-      const result = readView(await call("run", { kind }, requestId));
-      setView(result);
-      setMessage("操作已完成");
+      if (await resolveWork(request, original ? "check" : "run")) {
+        if (!signal().aborted) remember(others);
+      } else if (original) setError("原操作仍未确认，请稍后再核对。");
+      if (!signal().aborted) await refresh();
     } catch (reason) {
-      setError(
-        `${failure(reason)}；原请求 ${requestId}。刷新状态前请勿重复执行。`,
-      );
+      if (!signal().aborted) {
+        if (!original && denied(reason)) remember(others);
+        setError(failure(reason));
+      }
     } finally {
       setBusy(false);
     }
@@ -386,47 +488,48 @@ export function DynamiteSettings({ ui, bindings }: Props) {
         />
       </Field>
     );
+  async function returnToConversation() {
+    if (!ui.resource) return;
+    try {
+      const result = await ui.navigate(ui.resource);
+      if (ui.signal.aborted) return;
+      if (result.status === "ready") ui.close();
+      else setError(result.status === "unloaded" ? "原对话尚未加载" : result.message ?? "原对话当前不可用");
+    } catch (reason) {
+      if (!ui.signal.aborted) setError(failure(reason));
+    }
+  }
+  const heading = (
+    <header className="dynamite-heading">
+      <Gear />
+      <div>
+        <h1>Dynamite</h1>
+        {target && <p>Conversation {target.conversationId} · 所属 Session：{target.sessionId}</p>}
+      </div>
+      <button disabled={!ui.resource} onClick={returnToConversation}>返回对话</button>
+    </header>
+  );
   if (!view || !draft)
     return (
       <div className="dynamite-page">
-        <p role={error ? "alert" : "status"}>
-          {error || "正在读取 Dynamite 配置…"}
-        </p>
+        {heading}
+        <div className="dynamite-layout">
+          <div className="dynamite-content dynamite-fallback">
+            {!error ? <p role="status">正在读取 Dynamite 配置…</p> : <>
+              <h2>工作状态</h2>
+              <p role="alert">暂时无法读取设置。请返回原对话重新打开，或核对当前访问权限。</p>
+              <details><summary>查看原因</summary><p>{error}</p></details>
+              {target && supports("primary-work") && (
+                <PrimaryPanel client={bindings} busy={false} stale unsaved={false} fallback={null} />
+              )}
+            </>}
+          </div>
+        </div>
       </div>
     );
   return (
     <div className="dynamite-page">
-      <header className="dynamite-heading">
-        <Gear />
-        <div>
-          <h1>Dynamite</h1>
-          <p>
-            Conversation {view.target.conversationId} · 所属 Session：
-            {view.target.sessionId}
-          </p>
-        </div>
-        <button
-          onClick={() => {
-            if (!ui.resource) return;
-            void ui
-              .navigate(ui.resource)
-              .then((result) => {
-                if (result.status === "ready") ui.close();
-                else
-                  setError(
-                    result.status === "unloaded"
-                      ? "原对话尚未加载"
-                      : (result.message ?? "原对话当前不可用"),
-                  );
-              })
-              .catch((reason) => {
-                if (!ui.signal.aborted) setError(failure(reason));
-              });
-          }}
-        >
-          返回对话
-        </button>
-      </header>
+      {heading}
       <div className="dynamite-layout">
         <nav aria-label="Dynamite 设置分组">
           {Object.entries(label).map(([id, title]) => (
@@ -483,7 +586,7 @@ export function DynamiteSettings({ ui, bindings }: Props) {
                   <option value="agent">由 Agent 主动管理</option>
                 </select>
               </Field>
-              <Field title="Force-Compact 线" description="预计请求达到该比例时应用一轮就绪摘要；仍超限会暂停请求并说明原因。留空沿用宿主溢出处理。">
+              <Field title="Force-Compact 线" description="预计请求达到该比例时，额外尝试应用就绪材料。留空关闭此策略。此处不设置输入硬上限，也不授权裁切。">
                 <input aria-label="Force-Compact 线" type="number" min="81" max="99" step="1" placeholder="未启用" value={draft.forceThresholdPercentage??""} disabled={!editable} onChange={event=>change("forceThresholdPercentage",event.target.value===""?null:Number(event.target.value))}/>
               </Field>
               <Field title="上下文整理提示" description="接近水位线或获准材料需要整理时提示 Agent。主动唤起后续 turn 由宿主另外装配。">
@@ -553,7 +656,7 @@ export function DynamiteSettings({ ui, bindings }: Props) {
                     }
                   />
                 )}
-                <p>使用最近一次实际输入用量，缺少报告时不推算触发。</p>
+                <p>日常整理参考最近报告的输入用量。此阈值不限制发送，也不授权裁切。</p>
               </section>
               <section className="dynamite-setting">
                 <h3>最近内容保护</h3>
@@ -866,19 +969,19 @@ export function DynamiteSettings({ ui, bindings }: Props) {
                   </div>
                   <div className="dynamite-inline">
                     <button
-                      disabled={!editable || dirty}
+                      disabled={!canRun("history-enable") || dirty}
                       onClick={() => void action("history-enable")}
                     >
                       从后续产物启用
                     </button>
                     <button
-                      disabled={!editable || view.historian.mode !== "enabled"}
+                      disabled={!canRun("history-pause") || view.historian.mode !== "enabled"}
                       onClick={() => void action("history-pause")}
                     >
                       暂停
                     </button>
                     <button
-                      disabled={!editable || view.historian.mode === "disabled"}
+                      disabled={!canRun("history-disable") || view.historian.mode === "disabled"}
                       onClick={() => void action("history-disable")}
                     >
                       关闭
@@ -894,94 +997,21 @@ export function DynamiteSettings({ ui, bindings }: Props) {
               )}
             </>
           )}
+          {unconfirmed.map(request => (
+            <section className="dynamite-callout" role="status" key={request.requestId}>
+              <h3>{workNames[request.kind]} · 结果待核对</h3>
+              <p>原请求 {request.requestId}。核对只查回执，不会重复执行。</p>
+              <button disabled={busy} onClick={() => void action(request.kind, request)}>核对原操作</button>
+            </section>
+          ))}
           {tab === "status" && (
-            <>
-              <h2>工作状态</h2>
-              {view.error && <p role="alert">{view.error}</p>}
-              {view.status ? (
-                <>
-                  <dl className="dynamite-status">
-                    <div>
-                      <dt>压缩</dt>
-                      <dd>
-                        {view.status.compression === "in flight"
-                          ? "运行中"
-                          : "空闲"}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>当前输入占用</dt>
-                      <dd>
-                        {view.status.occupancy
-                          ? `${view.status.occupancy.tokens.toLocaleString()} Token · ${view.status.occupancy.percent.toFixed(1)}%`
-                          : "尚无测量"}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>已提交摘要块</dt>
-                      <dd>{view.status.blocks.count}</dd>
-                    </div>
-                    <div>
-                      <dt>待精简队列</dt>
-                      <dd>
-                        {view.status.queue.count} 项 ·{" "}
-                        {view.status.queue.tokens} Token
-                      </dd>
-                    </div>
-                    {view.status.lastRun && (
-                      <div>
-                        <dt>最近一批</dt>
-                        <dd>
-                          {view.status.lastRun.outcome} ·{" "}
-                          {view.status.lastRun.usageStatus === "unknown"
-                            ? "用量未知"
-                            : `${view.status.lastRun.input} 输入 / ${view.status.lastRun.output} 输出`}
-                        </dd>
-                      </div>
-                    )}
-                  </dl>
-                  {view.status.lastFailure && (
-                    <p role="alert">{view.status.lastFailure}</p>
-                  )}
-                  <div className="dynamite-inline">
-                    <button
-                      disabled={
-                        !editable || view.status.compression === "in flight"
-                      }
-                      onClick={() => void action("compress")}
-                    >
-                      生成新摘要
-                    </button>
-                    <button
-                      disabled={!editable}
-                      onClick={() => void action("flush")}
-                    >
-                      应用就绪候选
-                    </button>
-                    <button
-                      disabled={
-                        !editable || view.status.compression !== "in flight"
-                      }
-                      onClick={() => void action("cancel")}
-                    >
-                      停止后续尝试
-                    </button>
-                    <button
-                      disabled={busy}
-                      onClick={() =>
-                        void read()
-                          .then(setView)
-                          .catch((reason) => setError(failure(reason)))
-                      }
-                    >
-                      刷新状态
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <p>工作状态暂不可用。</p>
-              )}
-            </>
+            <WorkStatus view={view} client={bindings} unsaved={dirty || !!pending || !!conflict}
+              receipt={view.canConfigure ? lastFlush : null} stale={stale} busy={busy} canRun={canRun} run={action}
+              refresh={async () => {
+                setBusy(true);
+                setError("");
+                try { await refresh(); } finally { setBusy(false); }
+              }} />
           )}
           {view.modelsTruncated && (tab === "model" || tab === "history") && (
             <p>当前显示前 128 项，请输入模型名称或 ID 缩小范围。</p>
@@ -1027,15 +1057,15 @@ export function DynamiteSettings({ ui, bindings }: Props) {
           {busy
             ? "正在处理…"
             : pending
-              ? "保存结果待核对"
+              ? stored ? `版本 ${stored.version} 已保存，运行时应用待确认` : "保存结果待核对"
               : message || dirty
                 ? message || "有未保存修改"
                 : "配置未修改"}
         </p>
         <div>
           {pending ? (
-            <button onClick={() => void reconcile()} disabled={busy}>
-              核对原保存结果
+            <button onClick={() => void reconcile()} disabled={busy || (!!stored && !view.canConfigure)}>
+              {stored ? "应用当前已保存配置" : "核对原保存结果"}
             </button>
           ) : (
             <>

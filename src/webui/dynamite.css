@@ -117,6 +117,9 @@
   text-align: left;
 }
 .dynamite-layout nav button[aria-current="page"] {
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 5px;
   background: var(--color-background-muted);
   color: var(--app-accent);
 }
@@ -179,7 +182,7 @@
 .dynamite-page summary {
   font-size: 13px;
   cursor: pointer;
-  min-height: 35px;
+  min-height: 44px;
   padding: 8px 0;
 }
 .dynamite-callout {
@@ -196,6 +199,87 @@
   margin: 24px 0;
   font-size: 12px;
   color: var(--app-muted);
+}
+.dynamite-content .dynamite-callout[role="status"] {
+  border-inline-start: 3px solid var(--app-accent, currentColor);
+}
+.dynamite-status-heading {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  justify-content: space-between;
+}
+.dynamite-callout,
+.dynamite-application,
+.dynamite-status dd {
+  overflow-wrap: anywhere;
+}
+.dynamite-callout details {
+  margin-top: 8px;
+  padding: 4px 0 0;
+}
+.dynamite-fallback {
+  grid-column: 1 / -1;
+  margin-inline: auto;
+}
+.dynamite-review {
+  margin: 14px 0 24px;
+  border: 1px solid var(--app-line);
+  border-radius: 12px;
+  padding: 10px 18px;
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.dynamite-review .dynamite-status-heading {
+  align-items: center;
+}
+.dynamite-review h3 {
+  margin: 0;
+}
+.dynamite-review > button,
+.dynamite-review .dynamite-inline:not(:empty) {
+  margin-block: 8px;
+}
+.dynamite-sources {
+  border-top: 1px solid var(--app-line);
+  padding-top: 10px;
+  margin-top: 10px;
+}
+.dynamite-review details {
+  margin-top: 8px;
+  padding: 4px 0 0;
+}
+.dynamite-evidence ol {
+  padding-inline-start: 20px;
+}
+.dynamite-evidence .dynamite-excerpt {
+  list-style: disc;
+}
+.dynamite-evidence li + li {
+  margin-top: 16px;
+}
+.dynamite-reader .dynamite-inline {
+  align-items: end;
+}
+.dynamite-reader input {
+  width: 9em;
+}
+.dynamite-reader pre {
+  padding: 12px;
+  white-space: pre-wrap;
+  overflow: auto;
+  max-height: min(36dvh, 28em);
+  background: var(--color-background-muted);
+  border-radius: 8px;
+  margin-block: 10px;
+}
+.dynamite-application {
+  margin: 16px 0 24px;
+}
+.dynamite-application .dynamite-inline {
+  margin-top: 16px;
 }
 .dynamite-status {
   font-size: 13px;
@@ -250,6 +334,19 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* On short viewports, scroll the page as one surface so the identity and
+   save bar never leave only a sliver for reading or keyboard navigation. */
+@media (max-height: 560px) {
+  .dynamite-page {
+    overflow-y: auto;
+  }
+  .dynamite-page > * {
+    flex-shrink: 0;
+  }
+  .dynamite-page .dynamite-layout {
+    overflow: visible;
+  }
+}
 @container (max-width:720px) {
   .dynamite-heading {
     padding: 14px;
@@ -268,14 +365,17 @@
   .dynamite-layout nav {
     position: static;
     flex-direction: row;
-    overflow: auto;
-    white-space: nowrap;
-    margin-bottom: 24px;
+    flex-wrap: wrap;
+    margin-bottom: 16px;
     gap: 2px;
   }
   .dynamite-layout nav button {
-    padding: 8px 12px;
-    flex: none;
+    padding: 8px;
+    text-align: center;
+    flex: 1 0 auto;
+  }
+  .dynamite-review {
+    padding-inline: 12px;
   }
   .dynamite-field {
     gap: 14px;
