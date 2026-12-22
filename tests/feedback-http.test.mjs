@@ -3,6 +3,51 @@ import { test } from "node:test";
 import { createDynamite, createDynamiteTools } from "../index.ts";
 import { fixture, activate, smallConfig, raw, wireText } from "./helpers/pakka-fixture.mjs";
 
+test("application preview uses this route's counter once per distinct material and never consumes the batch", async () => {
+  const f = await fixture("preview-counter", (_p,n) => ({text: n === 1 ? "证据".repeat(400) : "done"}));
+  let service;
+  try {
+    const host = await f.start();
+    const ui = host.connect("ui", ["input.submit"]);
+    for (let i = 0; i < 4; i++) {
+      await ui.submit({key:"u"+i, text:"question"+i});
+      await host.waitForIdle();
+    }
+    let model = "route-A";
+    const {binding} = activate(host);
+    const counted = [];
+    service = createDynamite({...binding, readFrame(...args) {
+      const frame = binding.readFrame(...args);
+      return {...frame, model:{...frame.model,model}};
+    }}, {
+      config:{...smallConfig,protectedTail:{steps:1,tokens:1}},
+      feedback:{countText(text,route) {
+        counted.push([text, route.model]);
+        if (route.model === "missing") throw Error("counter offline");
+        return text.includes("证据") ? (route.model === "route-A" ? 1200 : 2000) : 10;
+      }},
+    });
+    await service.submitCompression({id:"preview",tags:"#2",replacementText:"done"});
+    async function preview() { return (await service.status({application:true})).application; }
+    const first = await preview();
+    assert.equal(first.estimatedNetTokens,1190);
+    assert.equal(counted.filter(([text]) => text.includes("question3")).length,1);
+    model = "route-B";
+    const second = await preview();
+    assert.equal(second.estimatedNetTokens,1990);
+    assert.equal(first.artifactVersion,second.artifactVersion);
+    model = "missing";
+    const fallback = await preview();
+    assert.ok(fallback.estimatedNetTokens > 100 && fallback.estimatedNetTokens < 220);
+    assert.equal((await service.flush()).applied.blockCount,1);
+    assert.equal((await preview()).estimatedNetTokens,0);
+    assert.equal(f.requests.length,4);
+  } finally {
+    service?.dispose();
+    await f.close();
+  }
+});
+
 test("HTTP: custom plugin arguments leave only as a spent group; raw arguments remain searchable on reopen", async () => {
   const payload = "unique-graph-input-" + "data".repeat(8500);
   const f = await fixture("plugin-group", (_p, n) => {

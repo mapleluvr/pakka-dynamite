@@ -465,9 +465,21 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 		lifecycle = id;
 		return { frame, runtime };
 	}
+	function planningFrame(frame: ContextFrame) {
+		const data = toRuntimeFrame(frame);
+		const {key, provider, model} = frame.model;
+		const count = options.feedback?.countText;
+		data.planning = {
+			route: JSON.stringify([key, provider, model]), promptOnly: true,
+			countText: count && (text => count(text, {key,provider,model})),
+			trustUsage: route => route.provider===provider && route.model===model &&
+				options.feedback?.trustUsage?.(route) === true,
+		};
+		return data;
+	}
 	function view(invocation?: ToolInvocationScope) {
 		return {
-			readFrame: () => toRuntimeFrame(binding.readFrame(invocation)),
+			readFrame: () => planningFrame(binding.readFrame(invocation)),
 			notify: options.notify,
 		};
 	}
@@ -540,15 +552,7 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 				const next = first ? frame : binding.readFrame();
 				first = false;
 				seen.set(next.basis, next);
-				const data = toRuntimeFrame(next);
-				const {key, provider, model} = next.model;
-				data.planning = {
-					route: JSON.stringify([key, provider, model]), promptOnly: true,
-					countText: options.feedback?.countText && (text => options.feedback?.countText?.(text,{key,provider,model})),
-					trustUsage:route=>route.provider===provider && route.model===model &&
-						options.feedback?.trustUsage?.(route) === true,
-				};
-				return data;
+				return planningFrame(next);
 			},
 			notify: options.notify,
 		};

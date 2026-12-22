@@ -242,6 +242,45 @@ function projectionKey(m: {
     .digest("hex");
 }
 
+type MaterialCounter<M> = {
+  weight: (m: M) => number;
+  materialText?: (m: M) => string;
+  countText?: (text: string) => number | undefined;
+};
+
+/** One pair of projections, one route. A passive review gets its own empty cache. */
+export function materialMeter<M extends {role:string}>(input: MaterialCounter<M>, prior?: ReadonlyMap<string, number>) {
+  const weights = new Map<string, number>();
+  const material = (messages: readonly M[]) => {
+    const keys: string[] = [];
+    const sizes = messages.map((message) => {
+      const key = projectionKey(message);
+      keys.push(key);
+      const cached = weights.get(key) ?? prior?.get(key);
+      if (cached !== undefined) {
+        weights.set(key, cached);
+        return cached;
+      }
+      let tokens: number | undefined;
+      if (input.countText && input.materialText) {
+        const text = input.materialText(message);
+        if (text.length && text.length <= 262144) {
+          try {
+            tokens = input.countText(text);
+          } catch {
+            /* Fall back to the host weight. */
+          }
+        }
+      }
+      const n = valid(tokens) && tokens ? tokens : input.weight(message);
+      weights.set(key, n);
+      return n;
+    });
+    return { keys, sizes, total: sizes.reduce((a, b) => a + b, 0) };
+  };
+  return {material, weights};
+}
+
 /** Host-neutral adapter: no projection mutation, queue writes or auxiliary calls here. */
 export function createRequestPlanner() {
   const decide = createApplicationPlanner();
@@ -255,7 +294,7 @@ export function createRequestPlanner() {
         committed?: { prefix: string[]; measured: number; estimate: number; window?: number };
       }
     | undefined;
-  return <M extends { role: string }>(input: {
+  return <M extends { role: string }>(input: MaterialCounter<M> & {
     scope: string;
     /** Independent host evidence, e.g. transition to a different model on this path. */
     prefixInvalidated?: boolean;
@@ -263,9 +302,6 @@ export function createRequestPlanner() {
     evidence: { success?: string; route?: string; provenInput?: number; sample?: number };
     current: readonly M[];
     after: readonly M[];
-    weight: (m: M) => number;
-    materialText?: (m: M) => string;
-    countText?: (text: string) => number | undefined;
     usage?: { tokens?: number; contextWindow?: number; percent?: number };
     /** True only if usage is the previous prompt, before the most recent Assistant and results. */
     promptOnly?: boolean;
@@ -279,35 +315,7 @@ export function createRequestPlanner() {
     const scope = createHash("sha256")
       .update(JSON.stringify([input.scope, config.threshold, config.queueThresholdTokens]))
       .digest("hex");
-    const weights = new Map<string, number>();
-    const material = (messages: readonly M[]) => {
-      const keys: string[] = [];
-      const sizes = messages.map((message) => {
-        const key = projectionKey(message);
-        keys.push(key);
-        const cached =
-          weights.get(key) ?? (scope === observed?.scope ? observed.weights.get(key) : undefined);
-        if (cached !== undefined) {
-          weights.set(key, cached);
-          return cached;
-        }
-        let tokens: number | undefined;
-        if (input.countText && input.materialText) {
-          const text = input.materialText(message);
-          if (text.length && text.length <= 262144) {
-            try {
-              tokens = input.countText(text);
-            } catch {
-              /* Fall back to the host weight. */
-            }
-          }
-        }
-        const n = valid(tokens) && tokens ? tokens : input.weight(message);
-        weights.set(key, n);
-        return n;
-      });
-      return { keys, sizes, total: sizes.reduce((a, b) => a + b, 0) };
-    };
+    const {weights, material} = materialMeter(input, scope === observed?.scope ? observed.weights : undefined);
     const before = material(current);
     const candidate = current === after ? before : material(after);
     const resident = before.total;

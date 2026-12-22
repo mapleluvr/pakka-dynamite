@@ -11,7 +11,7 @@
 
 import { type DynamiteConfig, normalizeConfig } from "./config.ts";
 import { pairView, pairProjection, type PairSubmission, type PairReceipt } from "./tool-pairs.ts";
-import { createRequestPlanner } from "./application-policy.ts";
+import { createRequestPlanner, materialMeter } from "./application-policy.ts";
 import { completedCompressionCalls } from "./compression-call-projection.ts";
 import { requestEvidence, planReduction, type ReductionReceipt } from "./step-feedback.ts";
 import { knownWindow, tokenCount } from "./accounting.ts";
@@ -1356,11 +1356,15 @@ export class DynamiteRuntime {
 		};
 		if (options?.application) {
 			const {selected,current,after} = this.#preview(snapshot,survey);
+			// Never advance the application planner's trend or waiting counters for a read.
+			const countText = snapshot.frame.planning?.countText;
+			const meter = countText && materialMeter({weight:estimateMessageTokens, materialText:weightedText, countText});
+			const total = (messages: MessageLike[]) => meter ? meter.material(messages).total : estimateTokens(messages);
 			status.application = {
 				artifactVersion: snapshot.frame.artifacts.version,
 				candidates: this.#counts(snapshot),
 				eligible: selected.eligible,
-				estimatedNetTokens: current === after ? 0 : estimateTokens(current.messages) - estimateTokens(after.messages),
+				estimatedNetTokens: current === after ? 0 : total(current.messages) - total(after.messages),
 			};
 		}
 		// Occupancy is only meaningful once the host has reported a real window.
