@@ -86,6 +86,43 @@ test("parallel continue: the winner's answer is not the loser's receipt; later w
   assert.equal(primary.pendingFor([lost], { ...confirmed, workId: "other" }), undefined);
 });
 
+test("a missing receipt keeps its original ticket but a reviewed different revision may start a new request", () => {
+  const ticket = { workId: work.workId, continuationId: "mine", revision: "1" };
+  const current = { ...work, revision: "2" };
+  assert.equal(primary.nextStep(work, true, [ticket], true).action, null);
+  assert.equal(primary.nextStep(current, true, [ticket], false).action, null);
+  assert.equal(primary.nextStep(current, true, [ticket], true).action, "continue");
+  assert.equal(primary.nextStep(current, false, [ticket], true).action, null);
+  assert.equal(primary.nextStep({ ...current, unresolved: true }, true, [ticket], true).action, null);
+  assert.equal(primary.nextStep({ ...current, eligibility: { status: "cut", reason: "input-limit" } },
+    true, [ticket], true).action, "cut");
+  for (const status of ["unknown", "placed"]) {
+    const registered = { ...current, continuations: [{ continuationId: "mine", status }] };
+    assert.equal(primary.nextStep(registered, true, [ticket], true).action, null);
+  }
+  assert.equal(primary.pendingFor([ticket], current), ticket);
+  const originalQuery = { workId: "original", continuationId: "mine" };
+  assert.deepEqual(primary.ticketQuery(ticket), originalQuery);
+  assert.equal(primary.nextStep(current, true, [originalQuery], true).action, null);
+});
+
+test("independent tickets: an earlier version can return and only a matching final record settles its own ticket", () => {
+  const newer = { workId: "original", continuationId: "second", revision: "2" };
+  const older = { workId: "original", continuationId: "first", revision: "1" };
+  const other = { ...older, workId: "other" };
+  const tickets = [newer, older, other];
+  assert.equal(primary.nextStep(work, true, tickets, true).action, null);
+  assert.equal(primary.pendingFor(tickets, work), older);
+  assert.equal(primary.nextStep(work, true, [other]).action, "continue");
+  const updated = { ...work, revision: "3", continuations: [
+    { continuationId: "theirs", status: "done" }, { continuationId: "second", status: "done" },
+  ] };
+  assert.deepEqual(primary.unsettledTickets(tickets, updated), [older, other]);
+  assert.equal(primary.nextStep(updated, true, tickets, true).action, "continue");
+  const excerpt = { ...updated, continuations: [], omitted: { continuations: 2 } };
+  assert.deepEqual(primary.unsettledTickets(tickets, excerpt), tickets);
+});
+
 test("a bounded work excerpt shows full counts; hidden unresolved attempts still block continuation", () => {
   const excerpt = {
     ...work, unresolved: true,

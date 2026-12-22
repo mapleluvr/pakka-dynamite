@@ -57,7 +57,8 @@ export type Inspection = {
   history: HistoryView | null;
 };
 export type Lookup = { workId?: string; continuationId?: string; receiptId?: string };
-export type Ticket = { workId: string; continuationId: string };
+// Older tabs may still have query identities without the version they confirmed.
+export type Ticket = { workId: string; continuationId: string; revision?: string };
 type Source = { version: string; tag: number; offset: number };
 export type Page = Source & { text: string; nextOffset: number | null; target: AgentRef };
 
@@ -127,7 +128,7 @@ const limits: Record<string, string> = {
   settled: "",
 };
 
-export function nextStep(work: Work, allowed: boolean) {
+export function nextStep(work: Work, allowed: boolean, tickets: Ticket[] = [], viewingLatest = false) {
   const { eligibility, attempts, continuations } = work;
   const last = attempts.at(-1);
   const label = last ? describe(last) : "发送情况尚未确认";
@@ -150,6 +151,15 @@ export function nextStep(work: Work, allowed: boolean) {
   if (!allowed || !last || (last.status !== "local-refusal" && last.status !== "provider-refusal")) {
     return { label, action: null, hint: "当前未取得继续原工作的许可。" };
   }
+  const local = unsettledTickets(tickets, work).filter(t => t.workId === work.workId);
+  if (local.some(t => !t.revision))
+    return { label, action: null, hint: "旧请求缺少提交版本，请继续按原编号核对。" };
+  if (local.some(t => t.revision === work.revision))
+    return { label, action: null, hint: "当前版本已有待核对的继续请求，请先按原编号核对。" };
+  if (local.length && !viewingLatest)
+    return { label, action: null, hint: "请查看最新工作，核对当前版本能否继续。" };
+  if (local.length && eligibility.status === "continue")
+    return { label, action: eligibility.status, hint: "工作版本已变化。可以按当前版本单独继续，旧请求仍可按原编号核对。" };
   return { label, action: eligibility.status, hint: eligibility.status === "cut"
     ? "可在原对话换用合适的模型，或仅为本次继续授权裁切早期历史。"
     : eligibility.reason === "route-changed" ? "模型连接已变化，可用当前连接继续原工作。"
@@ -164,9 +174,19 @@ export function matches(work: Work, query: Lookup) {
 }
 
 // Another person's successful continuation does not settle this client's ticket.
-export function pendingFor(tickets: Ticket[], work: Work) {
-  return tickets.find(ticket => ticket.workId === work.workId && !work.continuations.some(item =>
+export function unsettledTickets(tickets: Ticket[], work: Work) {
+  return tickets.filter(ticket => ticket.workId !== work.workId || !work.continuations.some(item =>
     item.continuationId === ticket.continuationId && (item.status === "done" || item.status === "unanswered")));
+}
+
+export function pendingFor(tickets: Ticket[], work: Work) {
+  const local = unsettledTickets(tickets, work).filter(t => t.workId === work.workId);
+  return local.find(t => !t.revision || t.revision === work.revision) ?? local[0];
+}
+
+// Revision belongs to the submission. The read contract accepts only the original IDs.
+export function ticketQuery({ workId, continuationId }: Ticket) {
+  return { workId, continuationId };
 }
 
 export function validPage(page: Page, source: Source) {
@@ -213,10 +233,10 @@ export async function inspectWork(client: ExtensionServiceBinding, query: Lookup
 }
 
 export async function continueWork(
-  client: ExtensionServiceBinding, ticket: Ticket, revision: string, cut: boolean, signal: AbortSignal,
+  client: ExtensionServiceBinding, ticket: Required<Ticket>, cut: boolean, signal: AbortSignal,
 ) {
   const result = await call<Inspection>(client, "continue-primary", {
-    ...ticket, revision, ...(cut ? { cut: true } : {}),
+    ...ticket, ...(cut ? { cut: true } : {}),
   }, signal);
   if (!result.work || !matches(result.work, ticket)) throw Error("继续结果待核对");
   return result;

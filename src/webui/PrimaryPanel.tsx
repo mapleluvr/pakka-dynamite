@@ -3,7 +3,8 @@ import type { ExtensionServiceBinding } from "@pakka/client/extensions";
 import type { DynamiteWorkbenchView } from "../workbench.ts";
 import { HistoryReader } from "./HistoryReader.tsx";
 import {
-  adoptedCut, continueWork, describe, inspectWork, matches, nextStep, pendingFor, retrySummary, supports, workCounts,
+  adoptedCut, continueWork, describe, inspectWork, matches, nextStep, pendingFor, retrySummary, supports,
+  ticketQuery, unsettledTickets, workCounts,
   type HistoryView, type Inspection, type Lookup, type Ticket, type Work,
 } from "./primary.ts";
 
@@ -68,7 +69,9 @@ function pendingTickets(key: string): Ticket[] {
     if (Array.isArray(rows)) return rows.flatMap(row =>
       typeof row?.workId === "string" && row.workId && row.workId.length <= 512 &&
       typeof row.continuationId === "string" && row.continuationId && row.continuationId.length <= 512
-        ? [{ workId: row.workId, continuationId: row.continuationId }] : []);
+        ? [{ workId: row.workId, continuationId: row.continuationId,
+          revision: typeof row.revision === "string" && row.revision.length <= 512 ? row.revision : undefined,
+        }] : []);
   } catch { /* Authorized server lookup remains available. */ }
   return [];
 }
@@ -86,7 +89,10 @@ export function PrimaryPanel({
   const t = client.target!;
   const key = "pakka.dynamite.continue." + JSON.stringify([client.personId, t.sessionId, t.conversationId, t.profile, t.key, t.incarnation]);
   const [tickets, setTickets] = useState(() => pendingTickets(key));
-  const [lookup, setLookup] = useState<Lookup>(() => tickets[0] ?? {});
+  const [selection, setSelection] = useState<{ query: Lookup; latest?: boolean }>(() => ({
+    query: tickets[0] ? ticketQuery(tickets[0]) : {},
+  }));
+  const { query: lookup, latest: viewingLatest } = selection;
   const [data, setData] = useState<Inspection | null>(null);
   const [checking, setChecking] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -95,6 +101,13 @@ export function PrimaryPanel({
   const [notice, setNotice] = useState("");
   const request = useRef<AbortController | null>(null);
   const dispatched = useRef(false);
+
+  function select(query: Lookup, mode: "latest" | "refresh" | "lookup" = "lookup") {
+    setChecking(true);
+    setConfirm(false);
+    if (mode !== "refresh") setData(null);
+    setSelection({ query, latest: mode === "latest" });
+  }
 
   function remember(rows: Ticket[]) {
     setTickets(rows);
@@ -119,8 +132,10 @@ export function PrimaryPanel({
       if (signal.aborted) return;
       setData(result);
       const work = result.work;
-      if (work && !pendingFor(tickets, work) && tickets.some(t => matches(work, t)))
-        remember(tickets.filter(t => !matches(work, t)));
+      if (work) {
+        const remaining = unsettledTickets(tickets, work);
+        if (remaining.length !== tickets.length) remember(remaining);
+      }
     }).catch(reason => {
       if (signal.aborted) return;
       if (reason?.outcome === "denied") setData(null);
@@ -134,14 +149,16 @@ export function PrimaryPanel({
   const work = data?.work;
   const counts = work && workCounts(work);
   const interrupted = view?.interruption;
-  const pending = work ? pendingFor(tickets, work) : tickets.find(t => t.continuationId === lookup.continuationId);
+  const pending = lookup.continuationId ? tickets.find(t => t.continuationId === lookup.continuationId)
+    : work ? pendingFor(tickets, work) : undefined;
   const related = !interrupted || work?.inputs.some(row => row.entryId === interrupted.entryId &&
     (!row.receiptId || row.receiptId === interrupted.inputId));
-  const step = work && nextStep(work, !!view && data?.canContinue === true && supports("continue-primary"));
+  const step = work && nextStep(work, !!view && data?.canContinue === true && supports("continue-primary"),
+    tickets, viewingLatest);
   const retry = work && retrySummary(work.attempts);
   const locked = busy || checking || sending;
   const cut = step?.action === "cut";
-  const offer = step?.action && !pending && !failed && !stale && (related || !!lookup.workId)
+  const offer = step?.action && !failed && !stale && (related || !!lookup.workId)
     && data?.availability === "available";
 
   async function checkBeforeConfirm() {
@@ -154,7 +171,8 @@ export function PrimaryPanel({
       if (signal.aborted) return;
       setData(latest);
       // A changed route may turn an ordinary continuation into a one-time Cut or vice versa.
-      setConfirm(!!latest.work && latest.canContinue && latest.work.eligibility.status === step?.action);
+      setConfirm(!!latest.work && latest.availability === "available" &&
+        nextStep(latest.work, latest.canContinue, tickets, viewingLatest).action === step?.action);
     } catch (reason) {
       if (signal.aborted) return;
       if (reason && typeof reason === "object" && "outcome" in reason && reason.outcome === "denied") setData(null);
@@ -167,7 +185,7 @@ export function PrimaryPanel({
   async function proceed() {
     const controller = request.current;
     if (!work || !offer || !confirm || locked || unsaved || dispatched.current || !controller || controller.signal.aborted) return;
-    const ticket = { workId: work.workId, continuationId: crypto.randomUUID() };
+    const ticket = { workId: work.workId, continuationId: crypto.randomUUID(), revision: work.revision };
     const signal = AbortSignal.any([client.signal, controller.signal]);
     dispatched.current = true;
     setSending(true);
@@ -175,14 +193,14 @@ export function PrimaryPanel({
     setNotice("");
     remember([ticket, ...tickets]);
     try {
-      const result = await continueWork(client, ticket, work.revision, cut, signal);
+      const result = await continueWork(client, ticket, cut, signal);
       if (!signal.aborted) setData(result);
     } catch {
       // An unobserved reply may already have started work. Only read its durable identity below.
     } finally {
       if (!signal.aborted) {
         setSending(false);
-        setLookup(ticket);
+        select(ticketQuery(ticket), "refresh");
       }
     }
   }
@@ -196,7 +214,9 @@ export function PrimaryPanel({
             ? counts.inputs > 3 || work.omitted?.inputs ? "原工作 · " + counts.inputs + " 条输入"
               : "输入记录 " + work.inputs.map(row => row.entryId).join("、")
             : "原工作"}</h3>
-          <button disabled={locked} onClick={() => setLookup(pending ? { ...pending } : work ? { workId: work.workId } : { ...lookup })}>
+          <button disabled={locked} onClick={() => select(
+            pending ? ticketQuery(pending) : work ? { workId: work.workId } : { ...lookup }, "refresh",
+          )}>
             核对原工作
           </button>
         </div>
@@ -204,7 +224,7 @@ export function PrimaryPanel({
           {sending ? <p>正在提交继续请求…</p> : checking ? <p>正在核对原工作…</p>
             : failed ? <p>未能重新核实原工作。可稍后再查，或返回原对话核对结果。</p>
               : !work && <p>{data?.availability === "unavailable" ? "当前宿主未能提供尝试记录。"
-                : lookup.continuationId ? "未查到这次继续的记录。可查看最新工作，核对是否已有其他人继续。"
+                : lookup.continuationId ? "未查到这次继续的记录。可查看最新工作，核对进度和当前版本能否继续。"
                 : lookup.workId || lookup.receiptId ? "未查到匹配的原工作，无法确认操作结果。" : "此对话尚未查到工作记录。"}</p>}
           {notice && <p>{notice}</p>}
           {pending && <p>你的继续请求 {pending.continuationId} 待核对。查询不会重新发送。
@@ -212,7 +232,7 @@ export function PrimaryPanel({
           {work && step && <>
             <strong>{counts && counts.attempts > 1 && !work.unresolved && "最后一次 · "}{step.label}</strong>
             {retry && <p>{retry}</p>}
-            {step.hint && !pending && !failed && <p>{step.hint}</p>}
+            {step.hint && !failed && <p>{step.hint}</p>}
           </>}
         </div>
         {work && counts && excerptNote(work, counts)}
@@ -221,6 +241,7 @@ export function PrimaryPanel({
           : confirm ? (
             <section className="dynamite-callout">
               <h3>{cut ? "授权本次裁切并继续？" : "继续这项工作？"}</h3>
+              {pending && <p>旧请求仍待核对。本次将按新版本单独发起一次继续，保留原编号供查回。</p>}
               <p>使用已保存的设置从原停点继续，可能调用模型并产生费用。沿用原输入和已完成的工具结果，避免重复执行。</p>
               {cut && <p>仅本次允许裁切发给模型的早期历史。当前任务、纠偏、必要工具结果和原文会保留。继续后可核对实际裁切范围。</p>}
               <div className="dynamite-inline">
@@ -235,16 +256,16 @@ export function PrimaryPanel({
           </button>)}
         <div className="dynamite-inline">
           {interrupted && !related && !lookup.receiptId && (
-            <button disabled={locked} onClick={() => { setData(null); setLookup({ receiptId: interrupted.inputId }); }}>核对受阻输入</button>
+            <button disabled={locked} onClick={() => select({ receiptId: interrupted.inputId })}>核对受阻输入</button>
           )}
-          {(lookup.workId || lookup.receiptId || failed) && (
-            <button disabled={locked} onClick={() => { setData(null); setLookup({}); }}>查看最新工作</button>
+          {(lookup.workId || lookup.receiptId || pending || failed) && (
+            <button disabled={locked} onClick={() => select({}, "latest")}>查看最新工作</button>
           )}
         </div>
         {tickets.some(ticket => ticket !== pending) && <details>
           <summary>其他待核对的继续请求</summary>
           {tickets.filter(ticket => ticket !== pending).map(ticket =>
-            <button key={ticket.continuationId} disabled={locked} onClick={() => { setData(null); setLookup({ ...ticket }); }}>
+            <button key={ticket.continuationId} disabled={locked} onClick={() => select(ticketQuery(ticket))}>
               核对 {ticket.continuationId}
             </button>)}
         </details>}
