@@ -552,7 +552,7 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 			},
 			notify: options.notify,
 		};
-		const result = await active.preflight(projectionView);
+		const result = await active.preflight(projectionView, {deferForce:!!preview});
 		signal?.throwIfAborted();
 		const basisFrame = seen.get(result.basis);
 		if (!basisFrame || basisFrame.requestId !== frame.requestId || basisFrame.leafId !== frame.leafId ||
@@ -644,20 +644,22 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 			const window=basisFrame.model.contextWindow;
 			const trigger=cleanupTrigger(config,window);
 			const limit=ceiling(encoded);
-			if (tokenCount(encoded.inputTokens)) {
+			// A text estimate can overstate a repetitive tool result. With a
+			// measurement port, only this encoding may spend Force-only material.
+			for (let pass=0; pass<2; pass++) {
+				if (!tokenCount(encoded.inputTokens)) break;
 				const force=config.forceThresholdPercentage!==null && knownWindow(window) &&
 					encoded.inputTokens>=window*config.forceThresholdPercentage/100;
 				const over=limit!==null && encoded.inputTokens>limit;
-				if (force || over || (trigger!==undefined && encoded.inputTokens>=trigger)) {
-					const adopted=await active.adoptReady(projectionView,current,force);
-					live();
-					if (adopted!==current) {
-						const checked=await encode(adopted);
-						if (!sameRequest(encoded,checked.encoded)) throw Error("Request changed after adoption");
-						current=adopted;
-						({plan,encoded}=checked);
-					}
-				}
+				if (!force && (pass>0 || (!over && (trigger===undefined || encoded.inputTokens<trigger)))) break;
+				const adopted=await active.adoptReady(projectionView,current,force,encoded.inputTokens);
+				live();
+				if (adopted===current) break;
+				const checked=await encode(adopted);
+				if (!sameRequest(encoded,checked.encoded)) throw Error("Request changed after adoption");
+				current=adopted;
+				({plan,encoded}=checked);
+				if (force) break;
 			}
 			const spans=appliedCommittedBlocks(current).map(b=>b.originalBlockIds);
 			const decision=await admit(current,{plan,encoded},trigger,spans,ids=>encode(withHistoryCut(current,ids)));

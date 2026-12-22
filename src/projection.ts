@@ -432,7 +432,7 @@ export function project(input: {
 	if (input.edited?.length && totalExpected === messages.length) {
 		const entries = new Map(alignmentEntries.map(e=>[e.entryId,e]));
 		for (const range of input.edited) {
-			if (range.sourceEntryIds.some(id=>blockByEntry.has(id)||!entries.has(id)||protectedIds.has(id))) continue;
+			if (range.sourceEntryIds.some(id=>!visibleIds.has(id)||blockByEntry.has(id)||!entries.has(id)||protectedIds.has(id))) continue;
 			for (const id of range.sourceEntryIds) spent.set(id,range);
 		}
 	}

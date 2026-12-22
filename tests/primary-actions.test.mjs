@@ -48,7 +48,7 @@ function subject({supported=true,huge=false,denied=false}={}) {
   }};
   const api=dynamiteWorkbenchService({workbench:wb,people}).bind({},target,()=>{if(closed)throw Error("scope ended")});
   const context={service:()=>api,check:()=>{if(closed)throw Error("scope ended")}};
-  return {permissions,work,
+  return {permissions,work,runtime,
     async call(name,input={}) {
       name=name.replace(/[A-Z]/g,letter=>"-"+letter.toLowerCase());
       const action=decodeManifest(manifest).actions.find(a=>a.id===name);
@@ -82,6 +82,25 @@ test("latest, fixed and missing work, explicit consent and receipt lookup have s
   s.close();s.dispatch();
   s.permissions.delete("send");
   assert.throws(s.dispatch,/denied/);
+});
+
+test("cold lookup materializes history only, rechecks access and preserves an independent work receipt on failure",async()=>{
+  const s=subject();
+  let reads=0;
+  s.runtime.prepareExecution=s.runtime.modelChoices=()=>assert.fail("model preparation on read");
+  s.runtime.prepareHistory=async(ref,check)=>{check();assert.deepEqual(ref,target);reads++};
+  const first=await s.call("primaryWork",{workId:"first"});
+  assert.equal(first.history.version,"abc");
+  await s.call("historySource",{version:"abc",tag:3});
+  assert.equal(reads,2);
+  s.runtime.prepareHistory=async()=>{throw Error("loading failed")};
+  const second=await s.call("primaryWork",{workId:"first"});
+  assert.equal(second.history,null);
+  assert.equal(second.work.workId,"first");
+  await assert.rejects(s.call("historySource",{version:"abc",tag:3}),/loading failed/);
+  s.runtime.prepareHistory=async()=>{await Promise.resolve();s.permissions.delete("read")};
+  await assert.rejects(s.call("primaryWork"),/denied/);
+  assert.equal(s.stats()[1],0);
 });
 
 test("an unresolved provider keeps the local refusal, the work and the history reader",async()=>{

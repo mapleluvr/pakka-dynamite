@@ -272,7 +272,7 @@ export class DynamiteRuntime {
 	}
 
 	/** Resolve ordinary and Force adoption. Admission needs a separately encoded request. */
-	async preflight(view: HostView): Promise<ProjectionResult> {
+	async preflight(view: HostView, options?: { deferForce?: boolean }): Promise<ProjectionResult> {
 		const config = this.config(view);
 		let snapshot = await this.#snapshot(view, config);
 		if (!config.enabled)
@@ -291,7 +291,7 @@ export class DynamiteRuntime {
 				snapshot = await this.#afterTrigger(view, config, snapshot, committed.artifactVersion!);
 		}
 		const ordinary = snapshot;
-		snapshot = await this.#forceRequest(view, snapshot, config);
+		if (!options?.deferForce) snapshot = await this.#forceRequest(view, snapshot, config);
 		const plan = await this.#makeProjection(snapshot);
 		if (snapshot === ordinary) {
 			plan.pressure = decision.pressure;
@@ -388,10 +388,10 @@ export class DynamiteRuntime {
 	}
 
 	/** A full encoding can expose pressure invisible to the material estimator. */
-	async adoptReady(view: HostView, snapshot: Snapshot, force: boolean): Promise<Snapshot> {
+	async adoptReady(view: HostView, snapshot: Snapshot, force: boolean, measured?: number): Promise<Snapshot> {
 		const config = this.config(view);
 		const applied = await this.#commitTrigger(view,snapshot,force ? "force" : "occupancy",
-			surveyFor(snapshot,committedBlocks(snapshot)),"pressure");
+			surveyFor(snapshot,committedBlocks(snapshot)),"pressure",undefined,measured);
 		return applied.changed ? this.#afterTrigger(view,config,snapshot,applied.artifactVersion!) : snapshot;
 	}
 
@@ -1668,6 +1668,7 @@ export class DynamiteRuntime {
 		survey: ReturnType<typeof surveyFor>,
 		policyReason?: NonNullable<CursorRecord["lastTrigger"]>["policyReason"],
 		selection = this.#selection(snapshot, survey, cause === "force"),
+		measured?: number,
 	): Promise<{
 		changed: boolean;
 		reducedTargets: QueueTarget[];
@@ -1711,7 +1712,7 @@ export class DynamiteRuntime {
 			lastTrigger: {
 				cause,
 				...(policyReason ? {policyReason} : {}),
-				tokensBefore: snapshot.frame.usage?.tokens ?? 0,
+				tokensBefore: measured ?? snapshot.frame.usage?.tokens ?? 0,
 				appliedBlockIds: ready.map((block) => block.blockId),
 				...(appliedPairIds.length ? {appliedPairIds} : {}),
 			},

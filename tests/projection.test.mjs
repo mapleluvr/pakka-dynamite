@@ -37,6 +37,16 @@ function projectMessages(
 	});
 }
 
+test("a previously spent call cannot also occupy its new History Cut range",()=>{
+  const messages=[msg("assistant","call"),msg("toolResult","return"),msg("user","keep")];
+  const sourceEntryIds=["e1","e2"];
+  const projected=project({messages,visible:visibleOf(messages),protectedIds:new Set(),boundaryIds:new Set(),
+    state:{...emptyState,history:{ids:new Set(sourceEntryIds),runs:[{sourceEntryIds,summary:"CUT"}]}},
+    edited:[{sourceEntryIds,summary:"SPENT"}]});
+  assert.equal(projected.spentCalls.length,0);
+  assert.deepEqual(projected.messages.map(m=>m.content[0].text),["CUT","[#3] keep"]);
+});
+
 test("signed Anthropic prose is immutable; address only on a still-present complete tool group", () => {
   for (const suffix of ["", " [#2]"]) {
     const signed = {role:"assistant", api:"anthropic-messages", stopReason:"stop",

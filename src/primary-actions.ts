@@ -16,6 +16,7 @@ type Work = {
 };
 // Structural and optional so a standalone installation can still read its own history.
 type PrimaryPort = {
+  prepareHistory?(target:ConversationRef,check:()=>void):Promise<void>;
   primaryWork?(target:ConversationRef,query:Query,check:()=>void):Promise<Work|null>;
   continuePrimary?(target:ConversationRef,input:Continuation & {principal:string},check:()=>void):Promise<Work>;
 };
@@ -41,9 +42,15 @@ export function bindPrimary(
       if (cut) check("manage",dispatch);
     }
   }
-  function inspect(work:Work|null, available:boolean) {
+  async function inspect(work:Work|null, available:boolean) {
     let history=null;
-    try { history=historyPort?.(target)?.history()??null; } catch { /* Preserve original work evidence. */ }
+    try {
+      if (historyPort) {
+        await host.prepareHistory?.(target,()=>authorize());
+        authorize();
+        history=historyPort(target)?.history()??null;
+      }
+    } catch { /* Preserve original work evidence. Recheck authority before publishing it. */ }
     let canContinue=false;
     const status=work?.eligibility.status;
     if (host.continuePrimary && !work?.unresolved && (status==="continue" || status==="cut")) {
@@ -68,8 +75,10 @@ export function bindPrimary(
       authorize();
       return work && !matches(work,input) ? inspect(null,false) : inspect(work,true);
     },
-    historySource:(raw:unknown)=>{
+    historySource:async (raw:unknown)=>{
       const input=structuredClone(decodeValue(sourceInput,raw)) as HistoryQuery;
+      authorize();
+      await host.prepareHistory?.(target,()=>authorize());
       authorize();
       const page=historyPort?.(target)?.historySource(input);
       if (!page) throw Error("History source unavailable");
@@ -88,7 +97,9 @@ export function bindPrimary(
       placed=true;
       authorize(cut);
       if (!matches(work,input)) throw Error("Continuation unconfirmed; check original continuation ID");
-      return inspect(work,true);
+      const result=await inspect(work,true);
+      authorize(cut);
+      return result;
     },
     publishPrimary(cut?:boolean) { authorize(cut); },
   };
@@ -101,7 +112,12 @@ export const primaryActions: BackendModule["actions"] = {
     client.publishPrimary();
     return result;
   },
-  "history-source":(context,input)=>context.service<Client>("dynamite").historySource(input),
+  "history-source":async(context,input)=>{
+    const client=context.service<Client>("dynamite");
+    const result=await client.historySource(input);
+    client.publishPrimary();
+    return result;
+  },
   "continue-primary":async (context,input)=>{
     const client=context.service<Client>("dynamite");
     const cut=(decodeValue(continueInput,input) as {cut?:true}).cut===true;

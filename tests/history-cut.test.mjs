@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {createDynamite, DEFAULT_STRATEGY_ID} from "../index.ts";
-import {fixture, next, seed} from "./helpers/durable-fixture.mjs";
+import {fixture, next, seed, SUMMARY} from "./helpers/durable-fixture.mjs";
 
 // Fixed host: inject only the new measurement/adoption port. The native host still
 // checks all patches, group boundaries and basis, journals records and sends HTTP.
@@ -51,6 +51,41 @@ function instrument(f, inspect, options={}) {
   f.service=service;
   return {service,binding,samples,decisions};
 }
+
+test("a measured small request must not spend Force-only P1 on an inflated material estimate",async()=>{
+  const f=await fixture("force-overshoot",p=>({text:p.model==="summary-local"?SUMMARY:"a".repeat(4300)}));
+  try {
+    const parent=import.meta.resolve("@pakka/agent");
+    const {createModels,createProvider}=await import(import.meta.resolve("@earendil-works/pi-ai",parent));
+    const oac=await import(import.meta.resolve("@earendil-works/pi-ai/api/openai-completions",parent));
+    const models=createModels();
+    models.setProvider(createProvider({
+      id:"local", name:"Local", auth:{apiKey:{name:"Local",resolve:async()=>({auth:{apiKey:"LOCAL-ONLY"}})}},
+      api:{"openai-completions":oac},models:[{
+        provider:"local",id:"local-model",name:"Local",api:"openai-completions",baseUrl:f.endpoint,
+        input:["text"],reasoning:false,cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:4000,maxTokens:256,
+      }]
+    }));
+    const host=await f.start({models,endpoint:undefined,apiKey:undefined,model:"local/local-model"});
+    const user=await seed(host);
+    let measured=300;
+    const {service,binding}=instrument(f,()=>({inputTokens:measured,lowerBound:measured}),
+      {applicationMode:"agent",forceThresholdPercentage:90,compressionMaxOutputTokens:128,autoCompress:true,
+        compressionModel:"summary",compressionAttemptsPerModel:1,compressionWindowTokens:1});
+    await service.compress();
+    service.configure({autoCompress:false});
+    const window=binding.readFrame().model.contextWindow;
+    assert.equal(window,4000);
+    const before=(await service.status({application:true})).application.candidates.backgroundCount;
+    assert.ok(before>0);
+    await next(host,user,"still fits");
+    assert.equal((await service.status({application:true})).application.candidates.backgroundCount,before);
+    measured=window;
+    await next(host,user,"now measured above Force");
+    assert.equal((await service.status({application:true})).application.candidates.backgroundCount,0);
+    assert.match(JSON.stringify(f.requests.at(-1)),/Compaction:/);
+  } finally {await f.close();}
+});
 
 test("a single ongoing task can cut complete early pairs repeatedly; archived tools stay readable after reopen", async ()=>{
   let effects=0;
