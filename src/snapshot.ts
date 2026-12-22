@@ -124,7 +124,7 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
 	const accountingEntries: AccountingEntry[] = [];
 	let turn = 0;
 	let step = 0;
-	for (const { entry } of frame.contextEntries) {
+	for (const { entry, contentVersion } of frame.contextEntries) {
 		const messages = contextMessagesFor(entry);
 		if (messages.length === 0) continue;
 		const boundary = isBoundaryEntry(entry, messages) || (frame.protectedBoundaryIds?.includes(entry.id) ?? false);
@@ -137,7 +137,7 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
 			messages,
 			startsStep: !excludedFromContext && isStepStartEntry(entry, messages),
 			boundary,
-			contentVersion: frame.contextEntries.find((item) => item.entry.id === entry.id)?.contentVersion,
+			contentVersion,
 		};
 		alignmentEntries.push(visibleEntry);
 		if (excludedFromContext || (ordinal === undefined && !boundary)) continue;
@@ -239,6 +239,7 @@ export function projectionBlocks(
 ): ProjectionBlock[] {
 	return blocks.map((block) => ({
 		blockId: block.blockId,
+		change: block.change,
 		originalBlockIds: block.originalBlockIds,
 		text: block.text,
 		verified: block.verified,

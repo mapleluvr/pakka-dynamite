@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { rawContextText, type ContextDocument } from "./context-retrieval.ts";
+import { coveredEntryIds } from "./projection.ts";
 import { pairProjection } from "./tool-pairs.ts";
 import type { RuntimeFrame } from "./ports.ts";
 import { buildSnapshot, appliedCommittedBlocks } from "./snapshot.ts";
@@ -24,7 +25,7 @@ export function contextDocuments(
     id = snapshot.byId.get(id)?.parentId ?? null;
   }
   const blocks = appliedCommittedBlocks(snapshot),
-    covered = new Set(blocks.flatMap((b) => b.originalBlockIds));
+    covered = coveredEntryIds(blocks);
   for (const range of pairProjection(snapshot).ranges) for (const id of range.sourceEntryIds) covered.add(id);
   const reduced = new Set(snapshot.state.applied.flatMap((t) => (t.kind === "message" ? [t.entryId] : [])));
   const reducedBlocks = new Set(

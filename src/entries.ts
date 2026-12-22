@@ -21,12 +21,14 @@ type MessagePart = {
 	name?: string;
 	arguments?: ToolCallArgumentsLike;
 	thoughtSignature?: string;
+	thinkingSignature?: string;
 	namespace?: string;
 };
 
 /** Minimal structural view of an AgentMessage. */
 export type MessageLike = {
 	role: string;
+	api?: string;
 	content?: string | MessagePart[];
 	usage?: unknown;
 	toolCallId?: string;

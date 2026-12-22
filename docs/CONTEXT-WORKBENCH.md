@@ -77,6 +77,8 @@ console.log(await service.changes());
 
 跨块选择沿来源编号解释，范围连续且包含完整原生工具交互。部分替代综合摘要会退役被相交的旧表示，未选中来源回到原文，回执列出 residualEntryIds。旧产物仍可检索；迟到候选不能覆盖已采纳的 Agent 范围。来源改版、导航或授权变化拒绝旧结果。
 
+例如 `#4–6` 依次为答复、用户纠偏、答复。用 `tags: "#4-6"` 整理这段工作时，回执 `sourceEntryIds` 包含三条依据，`preservedUserIds` 标明保留的用户来源。下一次请求在原 #4 位置出现摘要，随后仍有 #5 原话，#6 省略。仅选择用户输入会被拒绝。已经被旧摘要覆盖的原文仍随该摘要处理。Anthropic 签名回复沿用原文，需要补号时在后续工具结果查地址。
+
 ### 整理已驻留的 P1
 
 见到 `[Compaction:2]` 时，`Compaction:2` 标识整份摘要，`#2` 标识原消息。摘要已用完可提交 `ctx_reduce({"tags":"Compaction:2"})`。若调试已经结束、仍须保留一项约束，可直接提交：
@@ -117,6 +119,12 @@ console.log(await service.changes());
 4. 仅在无法判断占用与目标关系时，以有效队列量或净省达到 `queueThresholdTokens`（默认 30000）、或最早就绪项再等 3 次成功主请求兜底。重复投影、状态查询和失败不推进等待。显式应用仍检查就绪、保护和应用模式。等待、趋势与容量下界按当前运行范围观察，重开重新建立；排队与应用记录持久化。
 
 这些是可实验的预设。预测不代表 Provider 的精确计价或实际缓存命中。普通校准不会放宽发送硬限，也不主动探测容量。
+
+### 预览与回执
+
+用 `await service.status({ application: true })` 读取同一帧的 `application`。默认 `status()` 省略这项试算。`artifactVersion` 为字符串；`candidates` 包含就绪的后台摘要、主动摘要、Pair 编辑及全部待移出项（含保护区）；`eligible` 只算普通 Flush 可选的块、移出项及 Pair 编辑。`estimatedNetTokens` 是材料投影前减投影后的估值，正数表示节省。计数按操作分类，同一材料可能参与不同操作，不能相加估算覆盖或收益。
+
+`await service.flush()` 返回 `ok`、`message`、`artifactVersion`、`applied`（分项计数及块 ID）和 `remaining`（按候选口径）。发生提交时为已确认版本和该批次留下的余项，零变化时为检查版本。下一次读取可能已有新工作。存储或授权未知时保留未知，按原操作核对；单次应用回执只说明本次整理。
 
 ### 配置与 Force
 

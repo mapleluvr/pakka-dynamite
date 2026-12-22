@@ -89,14 +89,14 @@ test("an authorized replacement stays pending below target and earns net credit 
   for (const size of [1000,35000]) {
     const f=fixture({applicationMode:"agent"});
     f.frame.usage={tokens:120000,contextWindow:204000};
-    f.frame.fileEntries[2].message.content="data".repeat(size);
+    f.frame.fileEntries[3].message.content="data".repeat(size);
     await f.runtime.submitCompression({id:"change",tags:"#3-6",replacementText:"keep the conclusion"},f.view);
     const plan=await f.runtime.projection(f.view);
     assert.equal(plan.summaryRanges.length,0);
     assert.equal(plan.pressure,undefined);
     f.frame.usage.tokens = 140000;
     const applied = await f.runtime.projection(f.view);
-    assert.equal(applied.summaryRanges.length,1);
+    assert.deepEqual(applied.summaryRanges.map(r=>r.sourceEntryIds),[["e4"],["e6"]]);
     assert.ok(Math.abs(applied.pressure.scheduled - size) < 100);
     assert.equal(f.calls,0);
   }
@@ -105,11 +105,11 @@ test("an authorized replacement stays pending below target and earns net credit 
 test("ready work can cover a minimum without hiding optional headroom; agent mode excludes P1",async()=>{
   const f=fixture({applicationMode:"agent",threshold:{mode:"tokens",tokens:150000}});
   f.frame.usage={tokens:162000,contextWindow:204000};
-  f.frame.fileEntries[2].message.content="data".repeat(48000);
+  f.frame.fileEntries[3].message.content="data".repeat(48000);
   f.seed(7,10,1);
   await f.runtime.submitCompression({id:"change",tags:"#3-6",replacementText:"keep the conclusion"},f.view);
   const plan=await f.runtime.projection(f.view);
-  assert.equal(plan.summaryRanges.length,1);
+  assert.deepEqual(plan.summaryRanges.map(r=>r.sourceEntryIds),[["e4"],["e6"]]);
   assert.equal(plan.pressure.minimum,0);
   assert.ok(Math.abs(plan.pressure.scheduled-48000)<100);
   assert.ok(Math.abs(plan.pressure.recommended-14000)<100);
@@ -143,7 +143,10 @@ test("direct replacement is queued, idempotent, persists without invented infere
   await f.runtime.flush(f.view);
   const reopened = new DynamiteRuntime(f.options);
   const projection = await reopened.projection(f.view);
-  assert.equal(projection.summaryRanges.length, 1);
+  assert.deepEqual(projection.summaryRanges.map(r=>r.sourceEntryIds), [["e4"],["e6"]]);
+  assert.deepEqual(a.preservedUserIds, ["e3","e5"]);
+  for (const r of projection.summaryRanges) assert.deepEqual(r.sourceEntryIds, r.scope.targetEntryIds);
+  assert.equal(projection.summaryRanges[1].text, undefined);
   assert.match(projection.summaryRanges[0].text, /revised conclusion/);
   assert.equal(f.calls, 0);
   assert.equal(
@@ -216,6 +219,69 @@ test("external compiler detects a source version ABA across its asynchronous pro
   assert.equal(f.frame.artifacts.records.length, 0);
 });
 
+test("preserved user text is not credited toward ordinary savings", async () => {
+  const f=fixture({applicationMode:"agent"});
+  f.frame.fileEntries[2].message.content="data".repeat(15000);
+  await f.runtime.submitCompression({id:"correct",tags:"#3-4",replacementText:"Long ".repeat(100)},f.view);
+  assert.ok((await f.runtime.status(f.view,{application:true})).application.estimatedNetTokens < 0);
+});
+
+test("ordinary preview and receipt share a version and distinguish retained background and protected work", async () => {
+  const f = fixture({applicationMode:"agent"});
+  f.seed(1, 4, 1);
+  await f.runtime.submitCompression({id:"active", tags:"#5-8", replacementText:"revise"},f.view);
+  await f.runtime.reduce(parseTags("#10,24").targets,"model",f.view);
+  const version = f.frame.artifacts.version;
+  assert.equal("application" in await f.runtime.status(f.view), false);
+  const {application:preview} = await f.runtime.status(f.view,{application:true});
+  assert.equal(preview.artifactVersion,version);
+  assert.deepEqual(preview.candidates,{backgroundCount:1,activeCount:1,pairCount:0,reduceCount:2});
+  assert.deepEqual(preview.eligible,{blockCount:1,reduceCount:1,pairCount:0});
+  assert.ok(Number.isFinite(preview.estimatedNetTokens));
+  assert.equal(f.frame.artifacts.version,version);
+  const r = await f.runtime.flush(f.view);
+  assert.equal(r.ok,true);
+  assert.equal(r.artifactVersion, f.frame.artifacts.version);
+  assert.notEqual(r.artifactVersion,version);
+  assert.deepEqual(r.applied,{...preview.eligible,blockIds:[2]});
+  assert.deepEqual(r.remaining,{backgroundCount:1,activeCount:0,pairCount:0,reduceCount:1});
+  const again = await f.runtime.flush(f.view);
+  assert.equal(again.ok,false);
+  assert.deepEqual(again.remaining,r.remaining);
+  assert.deepEqual(again.applied,{blockCount:0,blockIds:[],reduceCount:0,pairCount:0});
+  assert.equal(again.artifactVersion,r.artifactVersion);
+});
+
+test("replacing a stale summary keeps corrected user text currently on the desk", async () => {
+  const f = fixture();
+  f.seed(1,4,1);
+  await f.runtime.flush(f.view);
+  f.frame.fileEntries[2].message.content = "a NEW user correction";
+  f.frame.contextEntries[2].contentVersion += "-edited";
+  const change = await f.runtime.submitCompression({id:"updated",tags:"#2-4",replacementText:"revised"},f.view);
+  assert.deepEqual(change.preservedUserIds, ["e3"]);
+  await f.runtime.flush(f.view);
+  const plan = await f.runtime.projection(f.view);
+  assert.deepEqual(plan.summaryRanges.map(r=>r.sourceEntryIds), [["e2"],["e4"]]);
+  assert.match(JSON.stringify(plan.entryPatches), /NEW user correction/);
+});
+
+test("a stage checks all evidence and every exact subrange before writing a cursor", async () => {
+  const f = fixture();
+  await assert.rejects(f.runtime.submitCompression({id:"empty",tags:"#3",replacementText:"gone"},f.view),/user/i);
+  await f.runtime.submitCompression({id:"phase",tags:"#2-4",replacementText:"combined"},f.view);
+  const original = f.options.ports.createJob;
+  f.options.ports.createJob = scope => {
+    if (scope.targetEntryIds.join() === "e4") throw Error("segment grant refused");
+    return original();
+  };
+  await assert.rejects(f.runtime.flush(f.view),/segment grant refused/);
+  assert.equal(f.frame.artifacts.records.length,1);
+  f.frame.contextEntries[2].contentVersion = "changed-correction";
+  assert.equal((await f.runtime.flush(f.view)).ok,false);
+  assert.equal((await f.runtime.changes(f.view))[0].state,"conflict");
+});
+
 test("Force refuses a missing model window instead of silently disabling the configured guard", async () => {
   const f=fixture({forceThresholdPercentage:90});delete f.frame.usage.contextWindow;
   await assert.rejects(f.runtime.projection(f.view), /Force-Compact.*window/);
@@ -279,7 +345,7 @@ test("delegated compression works with background generation disabled and record
   assert.equal(receipt.state, "queued");
   assert.equal(calls, 1);
   await f.runtime.flush(f.view);
-  assert.equal((await f.runtime.projection(f.view)).summaryRanges.length, 1);
+  assert.deepEqual((await f.runtime.projection(f.view)).summaryRanges.map(r=>r.sourceEntryIds), [["e4"],["e6"]]);
   assert.equal(
     f.frame.artifacts.records.find((r) => r.type === "run").usage.input,
     50,
@@ -306,8 +372,7 @@ test("agent application mode applies active work while leaving background candid
   );
   await f.runtime.flush(f.view);
   const p = await f.runtime.projection(f.view);
-  assert.equal(p.summaryRanges.length, 1);
-  assert.deepEqual(p.summaryRanges[0].sourceEntryIds, ["e5", "e6", "e7", "e8"]);
+  assert.deepEqual(p.summaryRanges.map(r=>r.sourceEntryIds), [["e6"],["e8"]]);
   assert.ok(
     p.entryPatches.some(
       (e) => e.entryId === "e9" && JSON.stringify(e).includes("omitted"),

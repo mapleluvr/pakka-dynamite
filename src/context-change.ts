@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { pairProjection } from "./tool-pairs.ts";
 import { parseTags } from "./tags.ts";
-import { blockReadiness } from "./projection.ts";
+import { blockReadiness, coveredEntryIds } from "./projection.ts";
 import { contentFingerprint } from "./compressor.ts";
 import type { BlockRecord } from "./store.ts";
-import type { Snapshot } from "./snapshot.ts";
+import { appliedCommittedBlocks, type Snapshot } from "./snapshot.ts";
 
 export type CompressionSubmission = {
   id: string;
@@ -18,6 +18,7 @@ export type CompressionReceipt = {
   state: "queued" | "applied" | "conflict" | "superseded";
   sourceEntryIds: string[];
   residualEntryIds: string[];
+  preservedUserIds: string[];
   reason?: string;
 };
 export function submissionDigest(input: CompressionSubmission): string {
@@ -64,6 +65,7 @@ export function changeReceipt(
           : "queued",
     sourceEntryIds: [...block.originalBlockIds],
     residualEntryIds: [...block.change!.residualEntryIds],
+    preservedUserIds: [...(block.change!.preservedUserIds ?? [])],
     ...(!ready.ready ? { reason: ready.reason } : {}),
   };
 }
@@ -94,20 +96,28 @@ export function resolveCompression(
   const paired = pairProjection(snapshot).occupied;
   if([...selected].some(id=>paired.has(id)))throw Error("Pair edit already owns this group");
   const parts = snapshot.visible.filter((e) => selected.has(e.entryId));
-  const positions = parts.map((e) => snapshot.visible.indexOf(e));
+  const start = snapshot.visible.indexOf(parts[0]);
   if (
     parts.length !== selected.size ||
-    positions.some((p, i) => i > 0 && p !== positions[i - 1] + 1)
+    parts.some((p, i) => p !== snapshot.visible[start + i])
   )
     throw Error("Compression requires a contiguous current source range");
   const residual = new Set<string>();
-  for (const id of snapshot.state.committedBlockIds) {
-    const prior = snapshot.state.blocks.get(id)!;
-    if (prior.originalBlockIds.some((id) => selected.has(id)))
+  const inherited = new Set<string>();
+  for (const prior of appliedCommittedBlocks(snapshot)) {
+    if (prior.originalBlockIds.some((id) => selected.has(id))) {
+      for (const id of coveredEntryIds([prior])) inherited.add(id);
       prior.originalBlockIds
         .filter((id) => !selected.has(id))
         .forEach((id) => residual.add(id));
+    }
   }
+  // Bind user contributions as evidence without replacing them. Rewriting an
+  // older summary must not bring back sources it had already removed.
+  const preservedUserIds = parts
+    .filter(e => !inherited.has(e.entryId) && e.messages.some(m => m.role === "user"))
+    .map(e => e.entryId);
+  if (parts.length === preservedUserIds.length) throw Error("Include completed work alongside user messages");
   const block: BlockRecord = {
     type: "block",
     id: input.id,
@@ -124,6 +134,7 @@ export function resolveCompression(
     change: {
       id: input.id,
       digest,
+      ...(preservedUserIds.length ? {preservedUserIds} : {}),
       residualEntryIds: snapshot.visible
         .filter((e) => residual.has(e.entryId))
         .map((e) => e.entryId),

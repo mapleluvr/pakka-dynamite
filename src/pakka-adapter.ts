@@ -16,7 +16,7 @@ import { DatabaseSync } from "node:sqlite";
 import { pairProjection, type PairSubmission, type PairReceipt } from "./tool-pairs.ts";
 import { createContextIndex, createContextReader, type ContextIndex, type ContextSearch, type ContextRead } from "./context-retrieval.ts";
 import { contextDocuments } from "./context-documents.ts";
-import { completedCompressionCalls } from "./compression-call-projection.ts";
+import { orderedReplacements } from "./projection.ts";
 import { buildSnapshot, candidates } from "./snapshot.ts";
 import type { CompressionSubmission, CompressionReceipt } from "./context-change.ts";
 import { compressionWork, readCompressionWork } from "./work.ts";
@@ -25,7 +25,7 @@ import { parseCompactionSubmission, decodeArtifacts } from "./artifacts.ts";
 import { verifySummary } from "./compressor.ts";
 import { normalizeConfig, type DynamiteConfig } from "./config.ts";
 import { createStepFeedback, stableHints, type FeedbackOptions } from "./step-feedback.ts";
-import { tagVisibleText, type EntryLike, type MessageLike } from "./entries.ts";
+import { markedText, type EntryLike, type MessageLike } from "./entries.ts";
 import type { CompressionJob, RuntimeFrame, RuntimePorts } from "./ports.ts";
 import {
 	DynamiteRuntime,
@@ -69,7 +69,7 @@ export type DynamiteService = {
 	expand(input: ContextRead): ReturnType<ContextIndex["expand"]>;
 	reduce(tags: string | readonly TagTarget[]): Promise<QueueResult>;
 	flush(): Promise<FlushResult>;
-	status(): Promise<DynamiteStatus>;
+	status(options?: { application?: boolean }): Promise<DynamiteStatus>;
 	/** Current-branch, read-only source-linked artifacts; performs no inference. */
 	artifacts(): ReturnType<DynamiteRuntime["artifacts"]>;
 	info(): Promise<string>;
@@ -177,8 +177,9 @@ function toRuntimeFrame(frame: ContextFrame): RuntimeFrame {
 function renderPatches(result: Awaited<ReturnType<DynamiteRuntime["projection"]>>, frame: ContextFrame) {
 	const patches: EntryMessagePatch[] = [],
 		bash: BashExecutionRenderPatch[] = [];
+	const sources = new Map(frame.projection.map(entry => [entry.sourceEntryId, entry]));
 	for (const patch of result.entryPatches) {
-		const source = frame.projection.find((entry) => entry.sourceEntryId === patch.entryId);
+		const source = sources.get(patch.entryId);
 		if (!source || source.boundary || source.excluded || source.messages.length !== patch.messages.length)
 			throw new Error("Invalid engine entry patch alignment");
 		for (const [index, message] of patch.messages.entries()) {
@@ -513,7 +514,7 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 		if (!basisFrame) throw new Error("Engine returned a foreign projection basis");
 		if (result.status === "disabled") return { status: "disabled", basis: basisFrame.basis };
 
-		const replacements: SummaryRangeReplacement[] = result.summaryRanges.map((range) => {
+		const summaries: SummaryRangeReplacement[] = result.summaryRanges.map((range) => {
 			const host = jobs.get(range.job);
 			if (!host) throw new Error("Engine returned foreign job authority");
 			return {
@@ -523,10 +524,8 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 			};
 		});
 		const snapshot = buildSnapshot({frame:toRuntimeFrame(basisFrame),protectedTail:config.protectedTail});
-		const spent = result.spentCalls ?? [];
-		const interactionRanges = [...spent, ...completedCompressionCalls(snapshot, [...replacements, ...spent])];
-		const interactionIds = new Set(interactionRanges.flatMap(range => range.sourceEntryIds));
-		replacements.push(...interactionRanges);
+		const replacements = orderedReplacements(snapshot.visible,
+			[...summaries, ...(result.spentCalls ?? [])], snapshot.protectedIds);
 		// Advance the observation once per final plan. Only the next response can supply usage.
 		const hidden = new Set(replacements.flatMap(range => range.sourceEntryIds));
 		for (const target of snapshot.state.applied) if (target.kind === "message") hidden.add(target.entryId);
@@ -566,7 +565,16 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 			const hint = hints.get(patch.entryId);
 			if (!hint) continue;
 			const entry = visible.get(patch.entryId)!;
-			patch.messages[0] = tagVisibleText(entry.messages[0], `[#${entry.ordinal}] ${hint} `);
+			// Keep any signed-reply address attached by the projection.
+			const marker = `[#${entry.ordinal}] `;
+			const base = patch.messages[0];
+			const original = markedText(base);
+			const content = Array.isArray(base.content) ? base.content.map(part=>({...part})) : base.content;
+			const first = Array.isArray(content) && content.find(p=>p.type==="text");
+			if (first && original.startsWith(marker)) first.text = marker + hint + " " + original.slice(marker.length);
+			else if (typeof content === "string" && original.startsWith(marker))
+				patch.messages[0] = {...base, content:marker + hint + " " + original.slice(marker.length)};
+			if (first) patch.messages[0] = {...base,content};
 		}
 		const patches = renderPatches(result, basisFrame);
 		// This port can attest to the projection, not to delivery. Bind the plan
@@ -587,7 +595,6 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 				})) throw new Error("Projection changed while preparing display decisions");
 			basis = fresh.basis;
 		}
-		patches.patches = patches.patches.filter(patch => !interactionIds.has(patch.sourceEntryId));
 		if (config.autoCompress) {
 			// Start only after the request plan is assembled. Source jobs independently
 			// revalidate their fresh frames; ordinary tail growth does not revoke them.
@@ -672,10 +679,16 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 			return active.reduce(targets, "user", view());
 		},
 		async flush() {
-			return current().runtime.flush(view());
+			const active = current().runtime;
+			const result = await active.flush(view());
+			if (current().runtime !== active) throw Error("Flush publication lost its original scope");
+			return result;
 		},
-		async status() {
-			return current().runtime.status(view());
+		async status(options) {
+			const active = current().runtime;
+			const result = await active.status(view(), options);
+			if (current().runtime !== active) throw Error("Status publication lost its original scope");
+			return result;
 		},
 		async artifacts() {
 			return current().runtime.artifacts(view());
@@ -888,7 +901,7 @@ export function createDynamiteTools(resolve: (scope?: ToolInvocationScope) => Dy
 		{ name: "ctx_compress", description: "For completed calls submit only id + edits (one per resultTag). Set string values or keep:true by JSON Pointer under /call or whole /result. patch preserves others, replace masks unspecified strings with <dynamite-holder>. Each pair is atomic. Pass id alone to read a change receipt. Queue a replacement for a contiguous source range, including ranges crossing compaction blocks. Keep the operation id. Check that id before retrying uncertain work; not-found is not proof a model call did not run. Use replacementText for Compaction:N summaries. Only explicit raw message tags accept instructions to delegate to the configured finite Compresser job. Replacement becomes active at a trigger. Residual sources of partially replaced summaries return as raw text.", parameters: schema({ id: text, edits: { type:"array", minItems:1, maxItems:32, items:schema({
 			resultTag:{type:"integer",minimum:1},mode:{type:"string",enum:["patch","replace"]},
 			changes:{type:"array",items:schema({key:text,value:text,keep:{type:"boolean"}},["key"])},
-		},["resultTag","mode","changes"]) }, tags: text, replacementText: text, instructions: text, reason: text }, ["id"]) },
+		},["resultTag","mode","changes"]) }, tags: { ...text, description: "Include non-user work. User turns still in the original stay in place as evidence (preservedUserIds)." }, replacementText: text, instructions: text, reason: text }, ["id"]) },
 	];
 	return Object.freeze([createDynamiteTool(resolve), ...specs.map(spec => Object.freeze({ ...spec, async execute(args: JsonObject, signal?: AbortSignal, scope?: ToolInvocationScope) {
 		const service = resolve(scope), execute = service && executeContextTools.get(service);

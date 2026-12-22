@@ -42,19 +42,20 @@ An `EntryPatch` is `{ entryId, messages }`. The integrator diffs messages agains
 
 ```ts
 const result = await runtime.projection(view);
+const summaries = result.summaryRanges.map(range => ({
+	sourceEntryIds: range.sourceEntryIds,
+	summary: range.text ?? null,
+	jobScope: hostJobFor(range.job).scope,
+}));
 const hostPlan = {
 	status: result.status === "disabled" ? "disabled" : "apply",
 	basis: result.basis,
 	patches: contentOnlyPatchesFromSameFrame(result.entryPatches),
-	replacements: result.summaryRanges.map((range) => ({
-		sourceEntryIds: range.sourceEntryIds,
-		summary: range.text ?? null, // explicit omission on the pinned host
-		jobScope: hostJobFor(range.job).scope,
-	})),
+	replacements: orderAndCheckAgainstFrame([...summaries, ...(result.spentCalls ?? [])]),
 };
 ```
 
-The pseudocode shows engine summary ranges. The shipped adapter also replaces eligible completed `ctx_compress` interactions as a whole after adoption to omit duplicate replacement text. Live call/result pairs and the stored original are preserved. Direct submissions need no inference attempt; the adapter still checks authority for applying the range. Keep an identity map/closure from the engine's `CompressionJob` wrapper to the actual host job, preserving `jobScope` identity. The engine also exposes exact `scope` metadata for validation/audit; it is data, not a capability. Host validation remains authoritative for ID/order, boundaries, native tool protocol, owner lease and basis/job revalidation after every await. Do not implement a second permission kernel in the adapter.
+Use the current frame's visible source order across summary and interaction ranges. Reject gaps within a range, overlapping replacements, boundaries and partial native groups. A single stage can carry several ranges with live user turns between them. Keep full evidence authorization and obtain exact authorization-only jobs for those ranges. Only the first carries text. The engine includes eligible completed `ctx_compress` interactions in `spentCalls` after adoption to omit duplicate replacement text. Live call/result pairs and the stored original are preserved. Direct submissions need no inference attempt; the adapter still checks authority for applying the range. Keep an identity map/closure from the engine's `CompressionJob` wrapper to the actual host job, preserving `jobScope` identity. The engine also exposes exact `scope` metadata for validation/audit; it is data, not a capability. Host validation remains authoritative for ID/order, boundaries, native tool protocol, owner lease and basis/job revalidation after every await. Do not implement a second permission kernel in the adapter.
 
 `onContext()` is an async message-level compatibility surface used by the migrated behavioral checklist. It checks source provenance and job authority but returns no host projection basis. Use `projection()` for governed installation, never directly install `onContext()` into a Pi slot.
 

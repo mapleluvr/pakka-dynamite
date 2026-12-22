@@ -31,14 +31,14 @@ test("public host applies direct text, preserves archive and exposes search/expa
     await host.waitForIdle();
     assert.equal(host.view().phase, "ready", host.view().lastError);
     assert.match(wireText(f.requests.at(-1)), /Verified direct replacement/);
-    assert.doesNotMatch(wireText(f.requests.at(-1)), /SOURCE-2/);
+    assert.match(wireText(f.requests.at(-1)), /SOURCE-2/);
     assert.ok((await raw(host)).startsWith(before));
     assert.equal(f.requests.length, requests + 1);
     const hit = service
       .search({ query: "SOURCE-2", mode: "exact" })
       .hits.find((h) => h.kind === "raw");
     assert.ok(hit);
-    assert.equal(hit.resident, false);
+    assert.equal(hit.resident, true);
     assert.match(
       service.expand({ id: hit.id, version: hit.version }).text,
       /SOURCE-2/,

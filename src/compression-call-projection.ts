@@ -1,4 +1,4 @@
-import type { SummaryRangeReplacement } from "@pakka/agent";
+import type { SpentCallRange } from "./step-feedback.ts";
 import type { Snapshot } from "./snapshot.ts";
 import { appliedCommittedBlocks } from "./snapshot.ts";
 import { submissionDigest } from "./context-change.ts";
@@ -6,11 +6,13 @@ import { submissionDigest } from "./context-change.ts";
 /** Replace a completed, unprotected native interaction as a whole. Other parallel calls remain readable in the transcript. */
 export function completedCompressionCalls(
   snapshot: Snapshot,
-  occupied: readonly SummaryRangeReplacement[],
-): SummaryRangeReplacement[] {
-  const applied = appliedCommittedBlocks(snapshot).filter((b) => b.change),
+  occupied: readonly { sourceEntryIds: readonly string[] }[],
+  blocks = appliedCommittedBlocks(snapshot),
+): SpentCallRange[] {
+  const applied = blocks.filter((b) => b.change),
     used = new Set(occupied.flatMap((r) => r.sourceEntryIds)),
-    ranges: SummaryRangeReplacement[] = [];
+    ranges: SpentCallRange[] = [];
+  if (!applied.length) return ranges;
   for (let i = 0; i < snapshot.visible.length; i++) {
     const start = snapshot.visible[i];
     if (

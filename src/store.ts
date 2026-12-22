@@ -78,7 +78,7 @@ export type BlockRecord = {
 	runId: string;
 	verified: boolean;
 	/** Agent replacement identity; runId names the operation when no inference was made. */
-	change?: { id: string; digest: string; residualEntryIds: string[]; reason?: string };
+	change?: { id: string; digest: string; residualEntryIds: string[]; preservedUserIds?: string[]; reason?: string };
 	/** Source-linked P2/P3/P4; persisted atomically with P1 and its run. */
 	artifacts?: CompactionArtifacts;
 	/** SHA-256 of effective target/context messages for later application. */
@@ -538,7 +538,7 @@ function validRecordFields(raw: Record<string, unknown>): boolean {
 	if (raw.type === "prefix") return strings(raw.remove) && Array.isArray(raw.additions);
 	if (raw.type === "block" && raw.change !== undefined) {
 		const change = fields(raw.change);
-		if (!change || !string(change.id) || !string(change.digest) || !strings(change.residualEntryIds) || (change.reason !== undefined && typeof change.reason !== "string")) return false;
+		if (!change || !string(change.id) || !string(change.digest) || !strings(change.residualEntryIds) || (change.preservedUserIds !== undefined && !strings(change.preservedUserIds)) || (change.reason !== undefined && typeof change.reason !== "string")) return false;
 	}
 	if (raw.type === "block") return blockId(raw.blockId) && strings(raw.originalBlockIds) && (raw.originalBlockIds as string[]).length > 0 && string(raw.runId) && typeof raw.text === "string" && typeof raw.verified === "boolean" &&
 		["sourceFingerprint", "contextFingerprint"].every((key) => optional(key, string)) &&

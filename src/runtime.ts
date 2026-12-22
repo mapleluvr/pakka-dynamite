@@ -12,7 +12,8 @@
 import { type DynamiteConfig, normalizeConfig } from "./config.ts";
 import { pairView, pairProjection, type PairSubmission, type PairReceipt } from "./tool-pairs.ts";
 import { createRequestPlanner } from "./application-policy.ts";
-import { spentCallRanges, requestEvidence, planReduction, type ReductionReceipt } from "./step-feedback.ts";
+import { completedCompressionCalls } from "./compression-call-projection.ts";
+import { requestEvidence, planReduction, type ReductionReceipt } from "./step-feedback.ts";
 import { estimateMessageTokens, estimateTokens, weightedText } from "./tokenizer.ts";
 import { changeReceipt, resolveCompression, submissionDigest, type CompressionSubmission, type CompressionReceipt } from "./context-change.ts";
 import {
@@ -26,7 +27,7 @@ import {
 	blockReadiness,
 	coveredEntryIds,
 	project,
-	selectAppliedBlocks,
+	replacementRuns,
 	type ProjectionOutcome,
 } from "./projection.ts";
 import type { ContextCompilation } from "./context-compiler.ts";
@@ -112,7 +113,15 @@ export type CompressionStarter = (
 	snapshot: Snapshot,
 ) => CompressionTrigger | undefined;
 
-export type FlushResult = { ok: boolean; message: string };
+type Candidates = { backgroundCount: number; activeCount: number; pairCount: number; reduceCount: number };
+type Selection = { blockCount: number; reduceCount: number; pairCount: number };
+export type FlushResult = {
+	ok: boolean;
+	message: string;
+	artifactVersion: string;
+	applied: Selection & { blockIds: number[] };
+	remaining: Candidates;
+};
 export type ArtifactView = Readonly<{
 	blockId: number;
 	runId: string;
@@ -132,6 +141,8 @@ export type ArtifactView = Readonly<{
  * state.
  */
 export type DynamiteStatus = {
+	/** Ordinary application only. Positive net material tokens mean estimated savings. */
+	application?: { artifactVersion: string; candidates: Candidates; eligible: Selection; estimatedNetTokens: number };
 	/** Last measured request occupancy; absent before the first measurement. */
 	occupancy?: { tokens: number; percent: number; contextWindow: number };
 	/** Committed blocks and the step the cursor has compressed through. */
@@ -301,25 +312,45 @@ export class DynamiteRuntime {
 		return current.frame.basis;
 	}
 
-	/** Project the very same selected operations that a normal trigger can commit. */
-	#plan(snapshot: Snapshot, config: DynamiteConfig, survey: ReturnType<typeof surveyFor>, first?: ProjectionOutcome, messages?: MessageLike[]) {
-		const {frame,state} = snapshot;
-		const blocks = this.#readyCandidates(snapshot);
+	#selection(snapshot: Snapshot, survey: ReturnType<typeof surveyFor>, force = false) {
+		const { state } = snapshot;
+		const blocks = this.#readyCandidates(snapshot, force);
 		const targets = selectTriggerTargets(survey.items);
 		const pairIds = pairProjection(snapshot).ready;
+		const eligible = {blockCount:blocks.length, reduceCount:targets.length, pairCount:pairIds.length};
+		if (!blocks.length && !targets.length && !pairIds.length)
+			return {blocks, targets, pairIds, eligible, after:snapshot};
+		const selected = new Set(targets);
+		const preview = {
+			...state, applied:[...state.applied,...targets],
+			pending:state.pending.filter(t => !selected.has(t)),
+			appliedPairIds:new Set([...state.appliedPairIds,...pairIds]),
+			committedBlockIds:new Set(state.committedBlockIds), retiredBlockIds:new Set(state.retiredBlockIds),
+		};
+		commitBlockIds(preview,blocks.map(b=>b.blockId));
+		return {blocks,targets,pairIds,eligible,after:{...snapshot,state:preview}};
+	}
+
+	#counts(snapshot: Snapshot): Candidates {
+		const all = candidateBlocks(snapshot);
+		const activeCount = all.filter(b=>b.change).length;
+		return { activeCount, backgroundCount:all.length-activeCount,
+			pairCount:pairProjection(snapshot).ready.length, reduceCount:snapshot.state.pending.length };
+	}
+
+	#preview(snapshot: Snapshot, survey: ReturnType<typeof surveyFor>, first?: ProjectionOutcome, messages?: MessageLike[]) {
+		const selected = this.#selection(snapshot,survey);
 		const raw = messages ?? snapshot.alignmentEntries.flatMap(e=>e.messages);
 		const current = first ?? this.#projectOnce(snapshot,raw);
-		let after = current;
-		if (blocks.length || targets.length || pairIds.length) {
-			const preview = {
-				...state, applied:[...state.applied,...targets],
-				appliedPairIds:new Set([...snapshot.state.appliedPairIds,...pairIds]),
-				committedBlockIds:new Set(state.committedBlockIds), retiredBlockIds:new Set(state.retiredBlockIds),
-			};
-			commitBlockIds(preview,blocks.map(b=>b.blockId));
-			after = this.#projectOnce({...snapshot,state:preview},raw);
-		}
+		const after = selected.after === snapshot ? current : this.#projectOnce(selected.after,raw);
 		if (!current.aligned || !after.aligned) throw Error("Planning projection is not aligned");
+		return {selected,current,after};
+	}
+
+	/** Project the very same selected operations that a normal trigger can commit. */
+	#plan(snapshot: Snapshot, config: DynamiteConfig, survey: ReturnType<typeof surveyFor>, first?: ProjectionOutcome, messages?: MessageLike[]) {
+		const {frame} = snapshot;
+		const {selected:{blocks,targets,pairIds},current,after} = this.#preview(snapshot,survey,first,messages);
 		return this.#planner({
 			scope:JSON.stringify([snapshot.path,frame.lifecycle,frame.planning?.route,config.applicationMode]),
 			entries:snapshot.visible, evidence:requestEvidence(snapshot.visible,frame.planning?.trustUsage),
@@ -354,33 +385,10 @@ export class DynamiteRuntime {
 	}
 
 	async #makeProjection(snapshot: Snapshot): Promise<ProjectionResult> {
-		const state = projectionState(snapshot);
-		const { applied } = selectAppliedBlocks(
-			state.committedBlocks,
-			snapshot.visible,
-			snapshot.visibleIds,
-			snapshot.protectedIds,
-			snapshot.boundaryIds,
-		);
-		const summaryRanges = await this.#summaryRanges(snapshot, applied);
-		const covered = coveredEntryIds(applied);
-		const spentCalls = [...spentCallRanges(snapshot.alignmentEntries, snapshot.state.applied, snapshot.protectedIds, covered),
-			...pairProjection(snapshot).ranges];
-		const entryPatches: ProjectionResult["entryPatches"] = [];
-		for (const entry of snapshot.visible) {
-			if (entry.boundary || covered.has(entry.entryId) || entry.ordinal === undefined) continue;
-			const projected = project({
-				messages: entry.messages,
-				visible: [entry],
-				state: { ...state, committedBlocks: [], callMarks: undefined },
-				protectedIds: snapshot.protectedIds,
-				boundaryIds: snapshot.boundaryIds,
-			});
-			entryPatches.push({
-				entryId: entry.entryId,
-				messages: projected.messages,
-			});
-		}
+		const rendered = this.#projectOnce(snapshot, snapshot.alignmentEntries.flatMap(e=>e.messages));
+		if (!rendered.aligned) throw Error("Projection is not aligned");
+		const {entryPatches, spentCalls} = rendered;
+		const summaryRanges = await this.#summaryRanges(snapshot, rendered.appliedBlockIds.map(blockId=>({blockId})));
 		this.#stop.signal.throwIfAborted();
 		return {
 			status: "ready",
@@ -392,12 +400,73 @@ export class DynamiteRuntime {
 		};
 	}
 
+	/** Each visible replacement needs a job with exactly the same targets.
+	 * Authorization-only subranges never dispatch or replace the evidence job. */
+	async #rangeJob(
+		snapshot: Snapshot, positions: ReadonlyMap<string, number>, record: BlockRecord,
+		segment?: { index: number; ids: string[] },
+	) {
+		const suffix = segment ? ":segment:" + segment.index : "";
+		const key = `${snapshot.path}:${record.blockId}${suffix}`;
+		let authority = this.#blockJobs.get(key);
+		const ids = segment?.ids ?? record.originalBlockIds;
+		if (!authority) {
+			const run = segment ? undefined : snapshot.state.runs.find(item => item.id === record.runId);
+			const contextIds = segment ? [] : record.contextEntryIds ?? [];
+			const entries = ids.map(id => snapshot.visible[positions.get(id)!]);
+			const targetMessages = entries.flatMap(entry => entry.messages);
+			const scope: CompressionScope = {
+				planId: run?.planId ?? record.runId + suffix,
+				basis: snapshot.frame.basis,
+				sessionId: snapshot.identity.sessionId,
+				targetEntryIds: [...ids],
+				contextEntryIds: [...contextIds],
+				targetFingerprint: segment ? contentFingerprint(targetMessages) : record.sourceFingerprint!,
+				contextFingerprint: segment ? undefined : record.contextFingerprint,
+				targetContentVersions: segment ? entries.map(e => e.contentVersion!) : [...record.sourceContentVersions!],
+				contextContentVersions: segment ? [] : [...(record.contextContentVersions ?? [])],
+				targetMessages,
+				contextMessages: contextIds.flatMap(id => snapshot.visible[positions.get(id)!].messages),
+				stepRange: run?.stepRange ?? {
+					from: snapshot.stepByEntry.get(ids[0]) ?? 0,
+					to: snapshot.stepByEntry.get(ids.at(-1)!) ?? 0,
+				},
+				contextStepRange: run?.contextStepRange,
+				anchorEntryId: snapshot.visible[positions.get(ids.at(-1)!)! + 1]?.entryId ?? "",
+				models: [],
+				maxAttempts: 1,
+			};
+			authority = {
+				job: await this.#base.ports.createJob(scope),
+				scope,
+				lifecycle: { ...snapshot.frame.lifecycle },
+			};
+			this.#blockJobs.set(key, authority);
+		}
+		const { lifecycle, scope, job } = authority;
+		if (
+			lifecycle.generation !== snapshot.frame.lifecycle.generation ||
+			lifecycle.navigation !== snapshot.frame.lifecycle.navigation ||
+			lifecycle.owner !== snapshot.frame.lifecycle.owner ||
+			ids.length !== scope.targetEntryIds.length ||
+			ids.some((id, i) => id !== scope.targetEntryIds[i] ||
+				snapshot.visible[positions.get(id)!].contentVersion !== scope.targetContentVersions[i])
+		) throw Error("completed block lifecycle or targets changed; old authority cannot be refreshed");
+		await job.check();
+		job.signal.throwIfAborted();
+		this.#stop.signal.throwIfAborted();
+		return authority;
+	}
+
 	async #summaryRanges(
 		snapshot: Snapshot,
 		blocks: readonly { blockId: number }[],
 	): Promise<ProjectionResult["summaryRanges"]> {
+		if (!blocks.length) return [];
 		const state = projectionState(snapshot);
 		const summaryRanges: ProjectionResult["summaryRanges"] = [];
+		const positions = new Map(snapshot.visible.map((e, i) => [e.entryId, i]));
+		const checked: CompressionJob[] = [];
 		for (const block of blocks) {
 			const record = snapshot.state.blocks.get(block.blockId)!;
 			if (
@@ -411,65 +480,26 @@ export class DynamiteRuntime {
 				this.#storageFaults.set(snapshot.path, error);
 				throw new Error(error);
 			}
-			const key = `${snapshot.path}:${block.blockId}`;
-			let authority = this.#blockJobs.get(key);
-			if (!authority) {
-				const run = snapshot.state.runs.find((item) => item.id === record.runId);
-				const targetMessages = snapshot.visible
-					.filter((entry) => record.originalBlockIds.includes(entry.entryId))
-					.flatMap((entry) => entry.messages);
-				const contextMessages = (record.contextEntryIds ?? []).flatMap(
-					(id) => snapshot.visible.find((entry) => entry.entryId === id)?.messages ?? [],
-				);
-				const scope: CompressionScope = {
-					planId: run?.planId ?? record.runId,
-					basis: snapshot.frame.basis,
-					sessionId: snapshot.identity.sessionId,
-					targetEntryIds: [...record.originalBlockIds],
-					contextEntryIds: [...(record.contextEntryIds ?? [])],
-					targetFingerprint: record.sourceFingerprint,
-					contextFingerprint: record.contextFingerprint,
-					targetContentVersions: [...(record.sourceContentVersions ?? [])],
-					contextContentVersions: [...(record.contextContentVersions ?? [])],
-					targetMessages,
-					contextMessages,
-					stepRange: run?.stepRange ?? {
-						from: snapshot.stepByEntry.get(record.originalBlockIds[0]) ?? 0,
-						to: snapshot.stepByEntry.get(record.originalBlockIds.at(-1)!) ?? 0,
-					},
-					contextStepRange: run?.contextStepRange,
-					anchorEntryId:
-						snapshot.visible[
-							snapshot.visible.findIndex((entry) => entry.entryId === record.originalBlockIds.at(-1)) + 1
-						]?.entryId ?? "",
-					models: [],
-					maxAttempts: 1,
-				};
-				authority = {
-					job: await this.#base.ports.createJob(scope),
-					scope,
-					lifecycle: { ...snapshot.frame.lifecycle },
-				};
-				this.#blockJobs.set(key, authority);
+			const evidence = await this.#rangeJob(snapshot, positions, record);
+			checked.push(evidence.job);
+			for (const [index, ids] of replacementRuns(record).entries()) {
+				const { job, scope } = ids.length === record.originalBlockIds.length
+					? evidence
+					: await this.#rangeJob(snapshot, positions, record, { index, ids });
+				if (job !== evidence.job) checked.push(job);
+				summaryRanges.push({
+					sourceEntryIds: [...ids],
+					text: index > 0 || state.reducedBlocks.has(record.blockId)
+						? undefined
+						: `[Compaction:${record.blockId}]\n${record.text}`,
+					job, scope,
+				});
 			}
-			if (
-				authority.lifecycle.generation !== snapshot.frame.lifecycle.generation ||
-				authority.lifecycle.navigation !== snapshot.frame.lifecycle.navigation ||
-				authority.lifecycle.owner !== snapshot.frame.lifecycle.owner
-			)
-				throw new Error("completed block lifecycle changed; old authority cannot be refreshed");
-			await authority.job.check();
-			authority.job.signal.throwIfAborted();
-			this.#stop.signal.throwIfAborted();
-			summaryRanges.push({
-				sourceEntryIds: [...record.originalBlockIds],
-				text: state.reducedBlocks.has(record.blockId)
-					? undefined
-					: `[Compaction:${record.blockId}]\n${record.text}`,
-				job: authority.job,
-				scope: authority.scope,
-			});
 		}
+		// Later subrange checks may suspend. Reject cancellation of any job
+		// already checked, including the full-span evidence job.
+		for (const job of checked) job.signal.throwIfAborted();
+		this.#stop.signal.throwIfAborted();
 		return summaryRanges;
 	}
 
@@ -1210,26 +1240,28 @@ export class DynamiteRuntime {
 	async flush(view: HostView): Promise<FlushResult> {
 		const config = this.config(view);
 		const snapshot = await this.#snapshot(view, config);
-		const ready = this.#readyCandidates(snapshot);
 		const survey = surveyFor(snapshot, committedBlocks(snapshot));
-		const applicable = survey.items.filter((item) => item.countable).length;
-		const pairCount = pairProjection(snapshot).ready.length;
-		if (ready.length === 0 && applicable === 0 && !pairCount) {
-			return {
-				ok: false,
-				message:
-					"nothing to flush: no completed compaction candidate and no countable reduce item (queue and store unchanged)",
-			};
-		}
-		const committed = await this.#commitTrigger(view, snapshot, "flush", survey);
-		if (!committed.changed) return { ok: false, message: "nothing to apply" };
+		const selection = this.#selection(snapshot, survey);
+		const {blocks:ready, eligible:{pairCount}} = selection;
+		// The post-commit queue follows from exactly these records. No extra
+		// read may convert a confirmed commit into a failed refresh.
+		const remaining = this.#counts(selection.after);
+		const committed = await this.#commitTrigger(view, snapshot, "flush", survey, undefined, selection);
+		const details = {
+			artifactVersion:committed.artifactVersion ?? snapshot.frame.artifacts.version,
+			applied:{...selection.eligible,blockIds:committed.blockIds},
+			remaining,
+		};
+		if (!committed.changed) return {
+			ok:false, message:"nothing to flush: no applicable candidate or countable reduce item (queue and store unchanged)", ...details,
+		};
 		const parts: string[] = [];
 		if (pairCount) parts.push(`applied ${pairCount} Tool Pair edit(s)`);
 		if (ready.length > 0)
 			parts.push(`committed ${ready.map((block) => `Compaction:${block.blockId}`).join(", ")}`);
 		if (committed.reducedTargets.length > 0)
 			parts.push(`applied ${committed.reducedTargets.length} reduce item(s)`);
-		return { ok: true, message: parts.join("; ") };
+		return { ok: true, message: parts.join("; "), ...details };
 	}
 
 	// ------------------------------------------------------------------- status
@@ -1282,7 +1314,7 @@ export class DynamiteRuntime {
 	 * Structured counterpart of `info()` for the `/dynamite` Status category.
 	 * Both read the same snapshot; this one returns values, not prose.
 	 */
-	async status(view: HostView): Promise<DynamiteStatus> {
+	async status(view: HostView, options?: { application?: boolean }): Promise<DynamiteStatus> {
 		const config = this.config(view);
 		const snapshot = await this.#snapshot(view, config);
 		const committed = appliedCommittedBlocks(snapshot);
@@ -1301,6 +1333,15 @@ export class DynamiteRuntime {
 			},
 			compression: this.#inFlight.has(snapshot.path) ? "in flight" : "idle",
 		};
+		if (options?.application) {
+			const {selected,current,after} = this.#preview(snapshot,survey);
+			status.application = {
+				artifactVersion: snapshot.frame.artifacts.version,
+				candidates: this.#counts(snapshot),
+				eligible: selected.eligible,
+				estimatedNetTokens: current === after ? 0 : estimateTokens(current.messages) - estimateTokens(after.messages),
+			};
+		}
 		// Occupancy is only meaningful once the host has reported a real window.
 		if (usage?.tokens !== undefined && usage.percent !== undefined && usage.contextWindow !== undefined)
 			status.occupancy = {
@@ -1536,12 +1577,18 @@ export class DynamiteRuntime {
 	}
 
 	#projectOnce(snapshot: Snapshot, messages: MessageLike[]): ProjectionOutcome {
+		const pairs = pairProjection(snapshot).ranges;
+		const blocks = snapshot.state.blocks.size && [...snapshot.state.committedBlockIds].some(id => snapshot.state.blocks.get(id)?.change)
+			? appliedCommittedBlocks(snapshot) : [];
+		const completed = blocks.length ? completedCompressionCalls(snapshot, [
+			...pairs, ...blocks.map(block => ({sourceEntryIds: block.originalBlockIds})),
+		], blocks) : [];
 		return project({
 			messages,
 			visible: snapshot.visible,
 			alignmentEntries: snapshot.alignmentEntries,
 			state: projectionState(snapshot),
-			edited: pairProjection(snapshot).ranges,
+			edited: [...pairs,...completed],
 			protectedIds: snapshot.protectedIds,
 			boundaryIds: snapshot.boundaryIds,
 		});
@@ -1603,19 +1650,21 @@ export class DynamiteRuntime {
 		cause: TriggerCause,
 		survey: ReturnType<typeof surveyFor>,
 		policyReason?: NonNullable<CursorRecord["lastTrigger"]>["policyReason"],
+		selection = this.#selection(snapshot, survey, cause === "force"),
 	): Promise<{
 		changed: boolean;
 		reducedTargets: QueueTarget[];
 		blockIds: number[];
 		artifactVersion?: string;
 	}> {
-		const ready = this.#readyCandidates(snapshot, cause === "force");
-		const reduceTargets = selectTriggerTargets(survey.items);
-		const appliedPairIds = pairProjection(snapshot).ready;
+		const {blocks:ready, targets:reduceTargets, pairIds:appliedPairIds} = selection;
 		if (ready.length === 0 && reduceTargets.length === 0 && !appliedPairIds.length) {
 			return { changed: false, reducedTargets: [], blockIds: [] };
 		}
 
+		const rendered = this.#projectOnce(selection.after, snapshot.alignmentEntries.flatMap(e=>e.messages));
+		if (!rendered.aligned || ready.some(b=>!rendered.appliedBlockIds.includes(b.blockId)))
+			throw Error("Selected replacement cannot be projected");
 		await this.#summaryRanges(snapshot, ready);
 		const records: StoreRecord[] = [];
 		if (reduceTargets.length > 0) {

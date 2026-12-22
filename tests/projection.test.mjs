@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { blockReadiness, coveredEntryIds, project } from "../src/projection.ts";
+import { blockContentMatches, blockReadiness, coveredEntryIds, orderedReplacements, project } from "../src/projection.ts";
 import { visibleText } from "../src/entries.ts";
 
 const text = (value) => [{ type: "text", text: value }];
@@ -36,6 +36,55 @@ function projectMessages(
 		boundaryIds,
 	});
 }
+
+test("signed Anthropic prose is immutable; address only on a still-present complete tool group", () => {
+  for (const suffix of ["", " [#2]"]) {
+    const signed = {role:"assistant", api:"anthropic-messages", stopReason:"stop",
+      content:[{type:"thinking",thinking:"",thinkingSignature:"TEST"},...text("Answer"+suffix)]};
+    const follow = msg("user","keep this");
+    const call = {role:"assistant",stopReason:"toolUse",content:[{type:"toolCall",id:"t",name:"read",arguments:{}}]};
+    const result = {...msg("toolResult","original"),toolCallId:"t",toolName:"read"};
+    const before = structuredClone(signed);
+    const messages = [signed,follow,call,result];
+    const p = projectMessages(messages,emptyState);
+    assert.deepEqual(p.messages[0],before);
+    assert.equal(p.messages[1].content[0].text,"[#2] keep this");
+    assert.match(p.messages[3].content[0].text,/assistant.*#1.*original/i);
+    assert.deepEqual(projectMessages(messages,emptyState).messages,p.messages);
+    for (const group of [[signed,follow,result],[signed,follow,call,{...result, toolName:"wrong"}]])
+      assert.doesNotMatch(projectMessages(group,emptyState).messages.at(-1).content[0].text,/assistant.*#1/i);
+    const reduced = projectMessages(messages,{...emptyState,reducedEntries:new Set(["e1"])});
+    assert.doesNotMatch(reduced.messages.at(-1).content[0].text,/assistant.*#1/i);
+    const unsigned = {...signed,content:text("Answer")};
+    assert.match(projectMessages([unsigned],emptyState).messages[0].content[0].text,/^\[#1\]/);
+  }
+});
+
+test("a preserved user entry cannot split a call from its result", () => {
+  const entries = visibleOf([
+    {role:"assistant",stopReason:"toolUse",content:[{type:"toolCall",id:"p",name:"read",arguments:{}}]},
+    msg("user","correction"),
+    {...msg("toolResult","ok"),toolCallId:"p",toolName:"read"},
+  ]);
+  const ids = entries.map(e=>e.entryId);
+  const block = {originalBlockIds:ids,verified:true,change:{preservedUserIds:["e2"]}};
+  assert.deepEqual(blockReadiness(block,new Set(ids),new Set(),new Set(),entries),{ready:false,reason:"incomplete-tool-pair"});
+});
+
+test("source validation scans a span once and rejects gaps, stale proofs and overlapping writes", () => {
+  const entries = visibleOf(Array.from({length:400},()=>msg("assistant","stable")));
+  const ids = entries.map(e=>e.entryId);
+  let visits = 0;
+  const visible = entries.map((e,i)=>({...e,get entryId(){visits++;return ids[i]},contentVersion:ids[i]}));
+  const block = {originalBlockIds:ids,sourceContentVersions:ids};
+  assert.equal(blockContentMatches(block,visible),true);
+  assert.ok(visits <= 4*ids.length,"rescan per source id: "+visits);
+  visible.at(-1).contentVersion = "changed";
+  assert.equal(blockContentMatches(block,visible),false);
+  const run = (...sourceEntryIds)=>({sourceEntryIds});
+  for (const invalid of [[run("e2","e4")],[run("e1","e2"),run("e2")],[run("e9")],[run("missing")]])
+    assert.throws(()=>orderedReplacements(entries,invalid,new Set(["e9"])),/replacement/i);
+});
 
 test("raw messages are tagged with their ordinal", () => {
 	const messages = [

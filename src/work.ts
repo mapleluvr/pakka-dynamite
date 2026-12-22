@@ -56,7 +56,7 @@ export function readCompressionWork(value: unknown): CompressionWorkData {
 		typeof s.anchorEntryId !== "string" ||
 		typeof s.targetFingerprint !== "string" ||
 		(s.instructions !== undefined && (typeof s.instructions !== "string" || !s.instructions.trim() || Buffer.byteLength(s.instructions) > 65536)) ||
-		(s.change !== undefined && (!s.change || typeof s.change.id !== "string" || s.change.id !== s.planId || typeof s.change.digest !== "string" || !/^[a-f0-9]{64}$/.test(s.change.digest) || !strings(s.change.residualEntryIds))) ||
+		(s.change !== undefined && (!s.change || typeof s.change.id !== "string" || s.change.id !== s.planId || typeof s.change.digest !== "string" || !/^[a-f0-9]{64}$/.test(s.change.digest) || !strings(s.change.residualEntryIds) || (s.change.preservedUserIds !== undefined && !strings(s.change.preservedUserIds)))) ||
 		!s.stepRange ||
 		!Number.isSafeInteger(s.stepRange.from) ||
 		!Number.isSafeInteger(s.stepRange.to) ||

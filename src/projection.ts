@@ -4,7 +4,7 @@
  * Everything the model sees is decided here (docs/ctx-runtime-model.md §3):
  * finished `[Compaction:N]` blocks replace the raw MessageBlocks they were
  * generated from, reduced compaction blocks disappear, reduced raw messages are
- * blanked in place, and every remaining raw message carries its `[#N]` ordinal.
+ * blanked in place, and ordinals respect signed content.
  *
  * The stored trajectory is never touched; the host rebuilds it unchanged on the
  * next materialization.
@@ -20,13 +20,14 @@ import {
 	tagVisibleText,
 } from "./entries.ts";
 import { contentFingerprint } from "./compressor.ts";
-import { spentCallRanges, type SpentCallRange } from "./step-feedback.ts";
+import { spentCallRanges, toolGroups, type SpentCallRange } from "./step-feedback.ts";
 import type { ReduceTargetRecord } from "./store.ts";
 import { intersectsProtected } from "./protected-tail.ts";
 
 export type ProjectionBlock = {
 	blockId: number;
 	originalBlockIds: string[];
+	change?: { preservedUserIds?: string[] };
 	text: string;
 	verified: boolean;
 	sourceFingerprint?: string;
@@ -82,6 +83,8 @@ export type PendingBlockReason =
 	| "out-of-prefix";
 export type ProjectionOutcome = {
 	messages: MessageLike[];
+	entryPatches: { entryId: string; messages: MessageLike[] }[];
+	spentCalls: SpentCallRange[];
 	/** Blocks actually substituted into this request. */
 	appliedBlockIds: number[];
 	/** Blocks held back, with the reason. */
@@ -98,13 +101,47 @@ function blockMarker(blockId: number): string {
 	return `[Compaction:${blockId}]`;
 }
 
+/** One evidence span can own several disjoint runs. Only its first run carries prose. */
+export function replacementRuns(block: ProjectionBlock): string[][] {
+	const retained = new Set(block.change?.preservedUserIds);
+	if (!retained.size) return [block.originalBlockIds];
+	const runs: string[][] = [];
+	let run: string[] | undefined;
+	for (const id of block.originalBlockIds) {
+		if (retained.has(id)) { run = undefined; continue; }
+		if (!run) runs.push(run = []);
+		run.push(id);
+	}
+	return runs;
+}
+
+/** Produce one host order independently of operation type or application time. */
+export function orderedReplacements<T extends { sourceEntryIds: readonly string[] }>(
+	visible: readonly VisibleEntry[], ranges: readonly T[], protectedIds: ReadonlySet<string>,
+): T[] {
+	if (!ranges.length) return [];
+	const positions = new Map(visible.map((e, i) => [e.entryId, i]));
+	const start = (r: T) => positions.get(r.sourceEntryIds[0]) ?? -1;
+	const ordered = [...ranges].sort((a,b) => start(a) - start(b));
+	let last = -1;
+	for (const range of ordered) {
+		const at = start(range);
+		if (at <= last || range.sourceEntryIds.some((id,i) => {
+			const entry = visible[at+i];
+			return entry?.entryId !== id || entry.boundary || protectedIds.has(id);
+		})) throw Error("Overlapping, missing, noncontiguous or protected replacement");
+		last = at + range.sourceEntryIds.length - 1;
+	}
+	return ordered;
+}
+
 /** Raw entries replaced by the given (committed) blocks. */
 export function coveredEntryIds(
 	blocks: readonly ProjectionBlock[],
 ): Set<string> {
 	const ids = new Set<string>();
 	for (const block of blocks) {
-		for (const entryId of block.originalBlockIds) ids.add(entryId);
+		for (const run of replacementRuns(block)) for (const id of run) ids.add(id);
 	}
 	return ids;
 }
@@ -182,7 +219,11 @@ function hasCompleteNativeToolPairs(
 	block: ProjectionBlock,
 	visible: readonly VisibleEntry[],
 ): boolean {
-	const covered = new Set(block.originalBlockIds);
+	// Check each real replacement: preserving a turn in a source span can
+	// separate two previously adjacent pieces of the same native group.
+	const owner = new Map<string, number>();
+	for (const [index, ids] of replacementRuns(block).entries())
+		for (const id of ids) owner.set(id, index);
 	const calls = new Map<string, Set<string>>();
 	const results = new Map<string, Set<string>>();
 	for (const entry of visible) {
@@ -206,19 +247,19 @@ function hasCompleteNativeToolPairs(
 		const resultEntries = results.get(id) ?? new Set<string>();
 		if (callEntries.size === 0 || resultEntries.size === 0) continue;
 		const associated = [...callEntries, ...resultEntries];
-		const coveredCount = associated.filter((entryId) => covered.has(entryId)).length;
-		if (coveredCount > 0 && coveredCount < associated.length) return false;
+		if (associated.some(entryId => owner.get(entryId) !== owner.get(associated[0]))) return false;
 	}
 	return true;
 }
 
 export function blockContentMatches(block: ProjectionBlock, visible: readonly VisibleEntry[]): boolean {
+	const positions = new Map(visible.map((e,i) => [e.entryId,i]));
 	const resolve = (ids: readonly string[]): MessageLike[] | undefined => {
-		const indexes = ids.map((id) => visible.findIndex((entry) => entry.entryId === id));
+		const indexes = ids.map((id) => positions.get(id) ?? -1);
 		if (indexes.some((index, at) => index < 0 || (at > 0 && index !== indexes[at - 1] + 1))) return undefined;
 		return indexes.flatMap((index) => visible[index].messages);
 	};
-	const versionsMatch = (ids: readonly string[], versions: readonly string[]) => ids.length === versions.length && ids.every((id, index) => visible.find((entry) => entry.entryId === id)?.contentVersion === versions[index]);
+	const versionsMatch = (ids: readonly string[], versions: readonly string[]) => ids.length === versions.length && ids.every((id, index) => visible[positions.get(id) ?? -1]?.contentVersion === versions[index]);
 	if (block.sourceContentVersions && !versionsMatch(block.originalBlockIds, block.sourceContentVersions)) return false;
 	if (block.contextContentVersions && !versionsMatch(block.contextEntryIds ?? [], block.contextContentVersions)) return false;
 	if (block.sourceFingerprint && contentFingerprint(resolve(block.originalBlockIds) ?? []) !== block.sourceFingerprint) return false;
@@ -242,6 +283,14 @@ export function blockReadiness(
 		return { ready: false, reason: "boundary-source" };
 	if (intersectsProtected(block.originalBlockIds, protectedIds))
 		return { ready: false, reason: "protected" };
+	const retained = block.change?.preservedUserIds;
+	if (retained?.length) {
+		const ids = new Set(retained), span = new Set(block.originalBlockIds);
+		const users = visible.filter(e => ids.has(e.entryId));
+		if (users.length !== retained.length || retained.length >= block.originalBlockIds.length ||
+			users.some((e,i) => e.entryId !== retained[i] || !span.has(e.entryId) ||
+				!e.messages.every(m => m.role === "user"))) return {ready:false, reason:"content-changed"};
+	}
 	if (!hasCompleteNativeToolPairs(block, visible))
 		return { ready: false, reason: "incomplete-tool-pair" };
 	if (!blockContentMatches(block, visible)) return { ready: false, reason: "content-changed" };
@@ -334,8 +383,9 @@ export function project(input: {
 	const reducedApplied = new Set<number>();
 	for (const block of applied) {
 		if (state.reducedBlocks.has(block.blockId)) reducedApplied.add(block.blockId);
-		for (const entryId of block.originalBlockIds) {
-			if (!blockByEntry.has(entryId)) blockByEntry.set(entryId, block);
+		for (const entryId of coveredEntryIds([block])) {
+			if (blockByEntry.has(entryId)) throw Error("Overlapping active summaries");
+			blockByEntry.set(entryId, block);
 		}
 	}
 
@@ -350,6 +400,7 @@ export function project(input: {
 	if (!alignment.ok) {
 		return {
 			messages,
+			entryPatches: [], spentCalls: [],
 			appliedBlockIds: [],
 			pendingBlocks: pending,
 			omittedEntries: [],
@@ -359,6 +410,13 @@ export function project(input: {
 	}
 
 	const out: MessageLike[] = [];
+	const patches = new Map<string, MessageLike[]>();
+	function native(id: string, message: MessageLike) {
+		out.push(message);
+		const group = patches.get(id) ?? [];
+		group.push(message);
+		patches.set(id, group);
+	}
 	const emittedBlocks = new Set<number>();
 	const omittedEntries: string[] = [];
 	let tagged = 0;
@@ -390,6 +448,29 @@ export function project(input: {
 		}
 	}
 
+	const spentCalls = [...new Set(spent.values())];
+	orderedReplacements(visible, [
+		...applied.flatMap(b => replacementRuns(b).map(sourceEntryIds => ({sourceEntryIds}))), ...spentCalls,
+	], protectedIds);
+	// A signed reply can bind even an empty thinking block to the original text.
+	// Compute addresses from surviving entries on each projection, never from a
+	// self-reported number or a stale association after a range has left the view.
+	const pendingAddresses: number[] = [];
+	let carriers: Set<string> | undefined;
+	function isCarrier(id: string) {
+		if (totalExpected !== messages.length) return false;
+		if (!carriers) {
+			carriers = new Set();
+			for (const g of toolGroups(alignmentEntries)) {
+				const group = alignmentEntries.slice(g.start, g.start + 1 + g.calls.length);
+				if (group.every(e => visibleIds.has(e.entryId) && !blockByEntry.has(e.entryId) && !spent.has(e.entryId))) {
+					const receipt = group.slice(1).find(e => !state.reducedEntries.has(e.entryId));
+					if (receipt) carriers.add(receipt.entryId);
+				}
+			}
+		}
+		return carriers.has(id);
+	}
 	for (let index = 0; index < messages.length; index += 1) {
 		const message = messages[index];
 		if (index >= totalExpected) {
@@ -434,26 +515,33 @@ export function project(input: {
 		if (state.reducedEntries.has(entryId)) {
 			omittedEntries.push(entryId);
 			const omittedMarker = `[#${ordinal} omitted]`;
-			if (markedText(message) === omittedMarker) {
-				out.push(message);
-				continue;
-			}
-			out.push(blankVisibleText(message, omittedMarker));
+			native(entryId, markedText(message) === omittedMarker ? message : blankVisibleText(message, omittedMarker));
 			continue;
 		}
 
-		const marker = `[#${ordinal}] `;
-		if (markedText(message).startsWith(marker)) {
-			out.push(message);
-			tagged += 1;
+		if (message.role === "assistant" && message.api === "anthropic-messages" && Array.isArray(message.content) &&
+			message.content.some(p => p.type === "thinking" && p.thinkingSignature?.trim())) {
+			native(entryId, message);
+			if (message.stopReason !== "aborted" && message.stopReason !== "error" &&
+				message.content.some(p => p.type === "text" && p.text?.trim()) &&
+				!message.content.some(p => p.type === "toolCall") &&
+				!message.content.at(-1)?.text?.trimEnd().endsWith(`\n\n[#${ordinal}]`))
+				pendingAddresses.push(ordinal);
 			continue;
 		}
-		out.push(tagVisibleText(message, marker));
+		let marker = `[#${ordinal}] `;
+		if (message.role === "toolResult" && pendingAddresses.length && isCarrier(entryId)) {
+			marker += `[prior signed assistant replies in order: ${pendingAddresses.map(n => `#${n}`).join(", ")}; use these entry numbers over self-tags] `;
+			pendingAddresses.length = 0;
+		}
+		native(entryId, markedText(message).startsWith(marker) ? message : tagVisibleText(message, marker));
 		tagged += 1;
 	}
 
 	return {
 		messages: out,
+		entryPatches: [...patches].map(([entryId,messages]) => ({entryId,messages})),
+		spentCalls,
 		appliedBlockIds: applied.map((block) => block.blockId),
 		pendingBlocks: pending,
 		omittedEntries,
