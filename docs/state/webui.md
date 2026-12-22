@@ -2,7 +2,9 @@
 
 Dynamite 在自身 package 的 `@pakka/dynamite/webui` 入口提供 Backend、React 页面、manifest 和可信产品装配。宿主通过通用 Conversation 生命周期、模型目录和 RuntimeRecords 提供能力；配置、运行策略、记史装配与页面都由本仓维护。
 
-WebUI 声明采用 UI API 2（`react19-astryx0.7.15`），填写用途、发布方、声明来源、交互说明与能力用途；提供对话内常驻状态胶囊（`residents: indicator`）、非模态右侧检查器（`pane`，`slot: "panel"`，`scope: "conversation"`，支持一键展开至完整工作台并预选该 Conversation）、应用级 6 分区完整工作台（`workbench`，`slot: "page"`，`scope: "app"`，带按当前 actor 授权过滤的 Conversation 选择器，涵盖总览与驻留、工作状态、检索与回读、产物 P1–P4、History Book、策略与模型）以及对话级设置页（`configuration`，`slot: "settings"`，继续响应 `/dynamite` 命令）。显式向 Conversation 三点菜单登记「上下文检查器」「上下文工作台」「上下文与压缩设置」，向左侧工作台栏登记「Dynamite 上下文工作台」。页面、服务、策略与 History Book 装配由本包维护；实例级插件管理只介绍能力并引导选择原对话。
+WebUI 声明采用 UI API 2（`react19-astryx0.7.15`），填写用途、发布方、声明来源、交互说明与能力用途；提供对话内常驻状态胶囊（`residents: indicator`）、由宿主承载的上下文检查器（`pane`，`slot: "panel"`，`scope: "conversation"`，支持一键展开至完整工作台并预选该 Conversation）、应用级 6 分区完整工作台（`workbench`，`slot: "page"`，`scope: "app"`，带按当前 actor 授权过滤的 Conversation 选择器，涵盖总览与驻留、工作状态、检索与回读、产物 P1–P4、History Book、策略与模型）以及对话级设置页（`configuration`，`slot: "settings"`，继续响应 `/dynamite` 命令）。显式向 Conversation 三点菜单登记「上下文检查器」「上下文工作台」「上下文与压缩设置」，向左侧工作台栏登记「Dynamite 上下文工作台」。页面、服务、策略与 History Book 装配由本包维护；实例级插件管理只介绍能力并引导选择原对话。
+
+胶囊默认放在单行输入区上方。点按或键盘激活打开对应 Conversation 的检查器；拖动只调整本地显示位置，取消拖动可回到原位。聚焦后方向键微调，Home 归位。窗口缩小或显示内容变宽时胶囊保持可取回。位置属于当前视图，独立于原对话的策略与操作回执。
 
 配置绑定原 Session 和 Conversation，采用版本条件保存。服务授权使用宿主 `people.resourceId(target)` 返回的完整资源身份，读写、回执与工作操作均保持原 Session 范围；不同 Session 中相同的原生 Conversation ID 不共享权限。页面读取和原回执查询不执行压缩或记史；保存后的运行时应用按版本串行化，旧回执不能恢复旧配置。应用失败保留原保存身份，通过显式 reconcile 应用当前已保存版本。确定的字段错误、模型不可用与版本冲突允许继续编辑；未知结果先核对。
 
