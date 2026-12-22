@@ -62,6 +62,19 @@ export function sources(frame: RuntimeFrame, visible: readonly VisibleEntry[]) {
 	};
 }
 
+/** The current text reader cannot recover image bodies. Keep such steps in
+ * the request, along with any range missing its raw addressing evidence. */
+export function readableGroups(snapshot: Snapshot, groups: readonly string[][]) {
+	const raw = new Map(snapshot.frame.rawMessages.map(e => [e.entryId,e.messages]));
+	const versioned = new Set(snapshot.visible.filter(e => e.contentVersion).map(e => e.entryId));
+	return groups.filter(group => group.every(id => {
+		const messages = raw.get(id);
+		return versioned.has(id) && messages?.length && messages.every(m =>
+			!Array.isArray(m.content) || m.content.every(p =>
+				p.type==="text" || p.type==="toolCall" || p.type==="thinking" || p.type==="redactedThinking"));
+	}));
+}
+
 export function restoreCuts(frame: RuntimeFrame, visible: readonly VisibleEntry[], cuts: readonly CutRecord[]): CutProjection | undefined {
 	if (!cuts.length) return;
 	const proof = sources(frame, visible);

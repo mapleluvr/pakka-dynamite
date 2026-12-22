@@ -116,8 +116,51 @@ test("an unresolved provider keeps the local refusal, the work and the history r
   }
 });
 
-test("unavailable host and oversize work still allow original read; revocation and rotation stop publication",async()=>{
-  for(const options of [{supported:false},{huge:true}]) {
+test("large work preserves a usable stop, exact tickets and first/last input without hiding unresolved evidence",async()=>{
+  const s=subject({huge:true});
+  const {work}=s;
+  work.inputs=work.inputs.map((row,i)=>({...row,entryId:String(i),receiptId:"r"+i}));
+  const attempt=work.attempts[0];
+  work.attempts=Array.from({length:129},(_,i)=>({...attempt,attemptId:String(i),status:i===128?"local-refusal":"response"}));
+  work.continuations=Array.from({length:160},(_,i)=>({continuationId:"c"+i,status:"unanswered",cut:false}));
+  work.toolGroups=Array.from({length:128},(_,i)=>({...work.toolGroups[0],entryId:String(i)}));
+  const query={receiptId:"r64",continuationId:"c42"};
+  const out=await s.call("primaryWork",query);
+  assert.equal(out.availability,"available");
+  assert.equal(out.canContinue,true);
+  const view=out.work;
+  assert.equal(view.attempts.at(-1).attemptId,"128");
+  assert.equal(view.inputs[0].entryId,"0");assert.equal(view.inputs.at(-1).entryId,"512");
+  assert.ok(view.inputs.some(row=>row.receiptId==="r64"));
+  assert.ok(view.continuations.some(row=>row.continuationId==="c42"));
+  for(const key of ["attempts","inputs","toolGroups","continuations"])
+    assert.equal(view.omitted[key]+view[key].length,work[key].length);
+  assert.equal((await s.call("primaryWork",{...query,continuationId:"other"})).work,null);
+  work.unresolved=true;
+  work.attempts[80].status="possible-send";
+  const unknown=await s.call("primaryWork",query);
+  assert.equal(unknown.canContinue,false);
+  assert.ok(unknown.work.attempts.some(a=>a.attemptId==="80"));
+  assert.equal(unknown.work.attempts.at(-1).attemptId,"128");
+  work.unresolved=false; work.attempts[80].status="response";
+  const resumed=await s.call("continuePrimary",{workId:view.workId,revision:view.revision,continuationId:"resume",cut:true});
+  assert.equal(resumed.work.continuations[0].continuationId,"resume");
+  assert.equal(s.stats()[1],1);
+});
+
+test("wide rows trigger a bounded summary even below the row count limit",async()=>{
+  const s=subject();
+  s.work.attempts=Array.from({length:112},(_,i)=>({...s.work.attempts[0],attemptId:String(i),model:"模".repeat(1800)}));
+  s.work.toolGroups[0].resultEntryIds=Array.from({length:200},(_,i)=>String(i));
+  const view=await s.call("primaryWork");
+  assert.equal(view.work.attempts.at(-1).attemptId,"111");
+  assert.equal(view.work.omitted.toolGroups,1);
+  assert.equal(view.canContinue,true);
+  assert.ok(Buffer.byteLength(JSON.stringify(view))<262144);
+});
+
+test("unavailable host still allows original read; revocation and rotation stop publication",async()=>{
+  for(const options of [{supported:false}]) {
     const s=subject(options);
     const result=await s.call("primaryWork");
     assert.equal(result.availability,"unavailable");assert.equal(result.work,null);

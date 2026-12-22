@@ -20,14 +20,18 @@ const attemptFields = {
   continuationId:nullable(id),retryOf:nullable(id),
 } satisfies Record<string,Schema>;
 const attempt = object({...attemptFields,projectionReason:str(64)}, Object.keys(attemptFields));
-const work = object({
+const workFields = {
   workId:id,revision:id,
   inputs:rows(object({entryId:id,submissionId:id,receiptId:nullable(id)})),
   toolGroups:rows(object({entryId:id,resultEntryIds:rows(id),complete:bool})),
   attempts:rows(attempt),
   continuations:rows(object({continuationId:id,cut:bool,status:{enum:["placed","done","unanswered","unknown"]}})),
   unresolved:bool,eligibility:object({status:{enum:["continue","cut","denied"]},reason:id}),
-});
+} satisfies Record<string,Schema>;
+const work = object({
+  ...workFields,
+  omitted:object({inputs:count,attempts:count,toolGroups:count,continuations:count}),
+},Object.keys(workFields));
 const history = object({
   version:id,firstTag:nullable(count),lastTag:nullable(count),marker:nullable(str(1024)),
   ranges:rows(object({start:count,end:count})),truncated:bool,

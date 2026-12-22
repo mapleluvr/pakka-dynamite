@@ -12,7 +12,12 @@ type Work = {
   readonly eligibility:{readonly status:string};
   readonly unresolved:boolean;
   readonly inputs:readonly {readonly receiptId:string|null}[];
-  readonly continuations:readonly {readonly continuationId:string}[];
+  readonly continuations:readonly {readonly continuationId:string;readonly status:string}[];
+  readonly toolGroups:readonly {readonly complete:boolean;readonly resultEntryIds:readonly string[]}[];
+  readonly attempts:readonly {
+    readonly attemptId:string; readonly retryOf:string|null; readonly status:string;
+    readonly continuationId:string|null;
+  }[];
 };
 // Structural and optional so a standalone installation can still read its own history.
 type PrimaryPort = {
@@ -30,6 +35,30 @@ function matches(work: Work, input: Query) {
     (!input.continuationId || work.continuations.some(c=>c.continuationId===input.continuationId));
 }
 
+// Retain source order and the exact lookup witness even when it is far from
+// the tail. Omit entire oversized groups rather than claiming partial results.
+function excerpt(work: Work, query: Query, tail: number) {
+  function select<T>(rows:readonly T[], ...indices:number[]) {
+    const keep=new Set(indices);
+    return rows.filter((_,i)=>keep.has(i) || i>=rows.length-tail);
+  }
+  const inputs=select(work.inputs,0,work.inputs.findIndex(i=>i.receiptId===query.receiptId));
+  const continuations=select(work.continuations,
+    work.continuations.findIndex(c=>c.continuationId===query.continuationId),
+    work.continuations.findIndex(c=>c.status==="unknown" || c.status==="placed"));
+  const attempts=select(work.attempts,
+    work.attempts.findIndex(a=>a.attemptId===work.attempts.at(-1)?.retryOf),
+    work.attempts.findIndex(a=>a.continuationId===query.continuationId),
+    work.attempts.findIndex(a=>a.status==="possible-send" || a.status==="unknown"),
+    work.attempts.findIndex(a=>a.status==="preparing"));
+  const toolGroups=select(work.toolGroups,work.toolGroups.findIndex(g=>!g.complete))
+    .filter(g=>g.resultEntryIds.length<=128 && tail>1);
+  return {...work,inputs,attempts,continuations,toolGroups,omitted:{
+    inputs:work.inputs.length-inputs.length, attempts:work.attempts.length-attempts.length,
+    continuations:work.continuations.length-continuations.length, toolGroups:work.toolGroups.length-toolGroups.length,
+  }};
+}
+
 export function bindPrimary(
   runtime:Runtime, target:ConversationRef, actorId:string, check:Access,
   historyPort?: (target:ConversationRef)=>HistoryPort|null,
@@ -42,7 +71,7 @@ export function bindPrimary(
       if (cut) check("manage",dispatch);
     }
   }
-  async function inspect(work:Work|null, available:boolean) {
+  async function inspect(work:Work|null, available:boolean, query:Query={}) {
     let history=null;
     try {
       if (historyPort) {
@@ -53,14 +82,23 @@ export function bindPrimary(
     } catch { /* Preserve original work evidence. Recheck authority before publishing it. */ }
     let canContinue=false;
     const status=work?.eligibility.status;
-    if (host.continuePrimary && !work?.unresolved && (status==="continue" || status==="cut")) {
+    if (host.continuePrimary && work && !work.unresolved && (status==="continue" || status==="cut") &&
+        work.toolGroups.every(g=>g.complete) &&
+        !work.continuations.some(c=>c.status==="unknown" || c.status==="placed") &&
+        !work.attempts.some(a=>["possible-send","unknown","preparing"].includes(a.status))) {
       try { authorize(status==="cut"); canContinue=true; } catch { /* read-only */ }
     }
     authorize();
     const base={target,history,work:null,canContinue:false,availability:"unavailable"};
     if (available) {
-      try { return decodeValue(workOutput,{...base,availability:"available",work,canContinue}); }
-      catch { /* Do not expose a partial list as complete, or drop the history reader. */ }
+      // The wire budget bounds nodes and bytes as well as row counts. Compute
+      // authority from the complete work and validate every candidate envelope.
+      for (const tail of [0,8,1]) {
+        try {
+          const view=work && tail ? excerpt(work,query,tail) : work;
+          return decodeValue(workOutput,{...base,availability:"available",work:view,canContinue});
+        } catch { /* Try a smaller envelope; the independent reader remains available. */ }
+      }
     }
     return decodeValue(workOutput,base);
   }
@@ -73,7 +111,7 @@ export function bindPrimary(
       try { work=await host.primaryWork(target,input,()=>authorize()); }
       catch { return inspect(null,false); }
       authorize();
-      return work && !matches(work,input) ? inspect(null,false) : inspect(work,true);
+      return work && !matches(work,input) ? inspect(null,false) : inspect(work,true,input);
     },
     historySource:async (raw:unknown)=>{
       const input=structuredClone(decodeValue(sourceInput,raw)) as HistoryQuery;
@@ -97,7 +135,7 @@ export function bindPrimary(
       placed=true;
       authorize(cut);
       if (!matches(work,input)) throw Error("Continuation unconfirmed; check original continuation ID");
-      const result=await inspect(work,true);
+      const result=await inspect(work,true,input);
       authorize(cut);
       return result;
     },

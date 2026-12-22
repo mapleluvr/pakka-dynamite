@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { knownWindow, tokenCount } from "./accounting.ts";
-import { removableGroups, sources, type CutRecord } from "./history-cut.ts";
+import { readableGroups, removableGroups, sources, type CutRecord } from "./history-cut.ts";
 import type { Snapshot } from "./snapshot.ts";
 import type { DynamiteConfig } from "./config.ts";
 
@@ -62,8 +62,9 @@ export async function admit<T>(
 	if (!p.managed && p.cutTarget===null) return {reason:"dynamite:unmanaged-history"};
 	if (p.lowerBound<=limit && p.cutTarget===null) return {reason:"dynamite:capacity-uncertain"};
 	if (!snapshot.leafId || !p.requestId || !p.workId) return {reason:"dynamite:history-unavailable"};
-	const groups = removableGroups(snapshot,p.protectedEntryIds,spans);
-	if (!groups) return {reason:"dynamite:history-incomplete"};
+	const candidates = removableGroups(snapshot,p.protectedEntryIds,spans);
+	if (!candidates) return {reason:"dynamite:history-incomplete"};
+	const groups = readableGroups(snapshot,candidates);
 	const target = Math.min(limit,trigger??limit);
 	const proof = sources(snapshot.frame,snapshot.visible);
 	let best: {ids:string[]; plan:T; tokens:number; fingerprint:string}|undefined;
@@ -80,7 +81,8 @@ export async function admit<T>(
 		if (q.inputTokens>target) lo=n+1;
 		else hi=n-1;
 	}
-	if (!best) return {reason:"dynamite:capacity-exceeded"};
+	if (!best) return {reason:groups.length<candidates.length
+		? "dynamite:history-unavailable" : "dynamite:capacity-exceeded"};
 	const cut: CutRecord = {
 		type:"history-cut", id:randomUUID(), atHostEntryId:snapshot.leafId,
 		requestId:p.requestId, workId:p.workId, timestamp:new Date().toISOString(),
