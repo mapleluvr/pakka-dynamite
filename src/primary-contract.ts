@@ -9,14 +9,17 @@ export const continueInput = object({workId:id,revision:id,continuationId:id,cut
   ["workId","revision","continuationId"]);
 export const sourceInput = object({version:id,tag:integer(Number.MAX_SAFE_INTEGER,1),offset:count},["version","tag"]);
 export const sourceOutput = object({target:targetSchema,version:id,tag:count,offset:count,text:str(8192),nextOffset:nullable(count)});
-const attempt = object({
-  attemptId:id,requestId:id,taskId:id,model:id,provider:id,api:id,reserved:bool,
+// A route can fail before a provider/API has been resolved. Keep the host's
+// empty identifiers and the other independently confirmed facts of the attempt.
+const attemptFields = {
+  attemptId:id,requestId:id,taskId:id,model:str(2048),provider:str(512),api:str(512),reserved:bool,
   status:{enum:["preparing","local-refusal","possible-send","response","provider-refusal","unknown"]},
   reason:nullable(id),fingerprint:nullable(id),inputTokens:nullable(count),lowerBound:nullable(count),
   hardInputTokens:nullable(count),outputTokens:nullable(count),providerInputTokens:nullable(count),
   providerLimit:nullable(count),artifactVersion:nullable(count),adoptionId:nullable(id),
   continuationId:nullable(id),retryOf:nullable(id),
-});
+} satisfies Record<string,Schema>;
+const attempt = object({...attemptFields,projectionReason:str(64)}, Object.keys(attemptFields));
 const work = object({
   workId:id,revision:id,
   inputs:rows(object({entryId:id,submissionId:id,receiptId:nullable(id)})),

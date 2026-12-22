@@ -53,7 +53,7 @@ export async function admit<T>(
 	const p = initial.encoded;
 	const limit = ceiling(p);
 	const unchanged = {plan:initial.plan, fingerprint:p.fingerprint};
-	if (limit===null) return unchanged;
+	if (limit===null) return p.trusted && p.protocolComplete ? unchanged : {plan:initial.plan,fingerprint:""};
 	if (!knownWindow(limit) || !measured(p)) return {reason:"dynamite:capacity-unknown"};
 	if (p.inputTokens<=limit) return unchanged;
 	if (!p.managed && p.cutTarget===null) return {reason:"dynamite:unmanaged-history"};

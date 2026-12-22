@@ -495,7 +495,7 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 	let renderFeedback = createStepFeedback();
 	let feedbackRuntime: DynamiteRuntime | undefined;
 	type Apply = Extract<ProjectionPlan,{status:"apply"}>;
-	type Prepared = Apply & {fingerprint?:string; adoption?:{transactionId:string;records:JsonValue[]}};
+	type Prepared = Apply & {fingerprint?:string; projectionReason?:string; adoption?:{transactionId:string;records:JsonValue[]}};
 	type Preview = (plan:ProjectionPlan)=>Promise<EncodedRequest>;
 	function ranges(result:ProjectionResult, snapshot:Snapshot) {
 		const summaries: SummaryRangeReplacement[] = result.summaryRanges.map((range) => {
@@ -662,9 +662,12 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 			const spans=appliedCommittedBlocks(current).map(b=>b.originalBlockIds);
 			const decision=await admit(current,{plan,encoded},trigger,spans,ids=>encode(withHistoryCut(current,ids)));
 			live();
-			if ("reason" in decision) return {status:"blocked",basis:plan.basis,reason:decision.reason};
+			// Leave the complete candidate with its native gate. That gate records
+			// the final input, limits and artifact version even on a local refusal.
+			if ("reason" in decision)
+				return {...plan, fingerprint:encoded.fingerprint, projectionReason:decision.reason};
 			plan={...decision.plan,
-				...(decision.fingerprint && {fingerprint:decision.fingerprint}),
+				...(decision.fingerprint && encoded.protocolComplete && {fingerprint:decision.fingerprint}),
 				...(decision.cut && {adoption:{transactionId:decision.cut.id,records:[decision.cut]}})};
 		}
 		if (config.autoCompress && !plan.adoption) {

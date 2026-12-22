@@ -31,7 +31,15 @@ function instrument(f, inspect, options={}) {
       });
       decisions.push(plan);
       if(plan.status!=="apply") return plan;
-      const {adoption,fingerprint,...native}=plan;
+      const {adoption,fingerprint,projectionReason,...native}=plan;
+      // Final admission belongs to the host, including local refusals. Verify
+      // that the exact basis and encoded plan reach this gate for its receipt.
+      const final=samples.find(p=>p.fingerprint===fingerprint);
+      if(final && (final.hardInputTokens!==null || final.cutTarget!==null) &&
+        (!final.trusted || !final.protocolComplete ||
+          final.inputTokens>Math.min(final.hardInputTokens??Infinity,final.cutTarget??Infinity))) {
+        return {status:"blocked",basis:plan.basis,reason:projectionReason??"capacity"};
+      }
       if(adoption) {
         const receipt=await binding.artifacts.append(plan.basis,{...adoption,expectedVersion:binding.readFrame().artifacts.version});
         assert.equal(receipt.status,"committed");
@@ -116,6 +124,12 @@ for(const [name,fields,result] of [
     await next(host,user,"NEW-USER");
     assert.ok(samples.length,"must ask for current encoded payload");
     assert.equal(decisions.length,1);
+    if(result==="block") {
+      assert.equal(decisions[0].status,"apply");
+      assert.equal(decisions[0].fingerprint,samples[0].fingerprint);
+      assert.match(decisions[0].projectionReason,/^dynamite:/);
+    }
+    if(name==="no ceiling") assert.equal(decisions[0].fingerprint,undefined);
     assert.equal(f.requests.length-original,result==="block"?0:1);
     assert.equal(!!decisions[0].adoption,result==="cut");
     assert.equal(binding.readFrame().artifacts.records.some(r=>r.type==="history-cut"),result==="cut");

@@ -7,7 +7,11 @@ const target={sessionId:"separate",conversationId:"same-id",key:"agent",profile:
 function subject({supported=true,huge=false,denied=false}={}) {
   const work={
     workId:"first",revision:"v1",inputs:[{entryId:"1",receiptId:"r1",submissionId:"2"}],
-    attempts:[],toolGroups:[{entryId:"2",resultEntryIds:["3"],complete:true}],continuations:[],
+    attempts:[{attemptId:"a",requestId:"r",taskId:"t",model:"m",provider:"provider",api:"openai-completions",
+      reserved:false,status:"local-refusal",reason:"capacity",projectionReason:"dynamite:capacity-exceeded",
+      fingerprint:"f",inputTokens:4002,lowerBound:4002,hardInputTokens:4001,outputTokens:512,
+      providerInputTokens:null,providerLimit:null,artifactVersion:1,adoptionId:null,continuationId:null,retryOf:null}],
+    toolGroups:[{entryId:"2",resultEntryIds:["3"],complete:true}],continuations:[],
     unresolved:false,eligibility:{status:"cut",reason:"input-limit"},
   };
   if(huge) work.inputs=Array.from({length:513},()=>work.inputs[0]);
@@ -78,6 +82,19 @@ test("latest, fixed and missing work, explicit consent and receipt lookup have s
   s.close();s.dispatch();
   s.permissions.delete("send");
   assert.throws(s.dispatch,/denied/);
+});
+
+test("an unresolved provider keeps the local refusal, the work and the history reader",async()=>{
+  const s=subject();
+  const attempt=s.work.attempts[0];
+  delete attempt.projectionReason;
+  Object.assign(attempt,{provider:"",api:"",inputTokens:null,reason:"unavailable"});
+  for(const status of ["preparing","local-refusal"]) {
+    attempt.status=status;
+    const result=await s.call("primaryWork",{receiptId:"r1"});
+    assert.equal(result.availability,"available");
+    assert.deepEqual(result.work.attempts[0],attempt);
+  }
 });
 
 test("unavailable host and oversize work still allow original read; revocation and rotation stop publication",async()=>{
