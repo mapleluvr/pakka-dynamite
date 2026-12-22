@@ -379,10 +379,15 @@ export class DynamiteRuntime {
 		return Math.ceil(estimateTokens(projected) * calibration + overhead);
 	}
 
-	async #forceRequest(view: HostView, snapshot: Snapshot, config: DynamiteConfig): Promise<Snapshot> {
+	/** An estimate can justify adopting ready material, never clipping or blocking a request. */
+	shouldForce(snapshot: Snapshot, config: DynamiteConfig, measured?: number): boolean {
 		const window = snapshot.frame.usage?.contextWindow, threshold = config.forceThresholdPercentage;
-		if (threshold === null || !knownWindow(window) || this.#requestEstimate(snapshot) < window * threshold / 100)
-			return snapshot;
+		return threshold !== null && knownWindow(window) &&
+			(measured ?? this.#requestEstimate(snapshot)) >= window * threshold / 100;
+	}
+
+	async #forceRequest(view: HostView, snapshot: Snapshot, config: DynamiteConfig): Promise<Snapshot> {
+		if (!this.shouldForce(snapshot, config)) return snapshot;
 		const applied = await this.#commitTrigger(view, snapshot, "force", surveyFor(snapshot, committedBlocks(snapshot)));
 		return applied.changed ? this.#afterTrigger(view, config, snapshot, applied.artifactVersion!) : snapshot;
 	}

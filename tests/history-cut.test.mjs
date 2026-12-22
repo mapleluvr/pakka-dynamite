@@ -52,7 +52,7 @@ function instrument(f, inspect, options={}) {
   return {service,binding,samples,decisions};
 }
 
-test("a measured small request must not spend Force-only P1 on an inflated material estimate",async()=>{
+for (const meter of ["native", "estimate"]) test(`Force-only P1 uses ${meter} pressure and preserves the final native output clamp`,async()=>{
   const f=await fixture("force-overshoot",p=>({text:p.model==="summary-local"?SUMMARY:"a".repeat(4300)}));
   try {
     const parent=import.meta.resolve("@pakka/agent");
@@ -69,7 +69,9 @@ test("a measured small request must not spend Force-only P1 on an inflated mater
     const host=await f.start({models,endpoint:undefined,apiKey:undefined,model:"local/local-model"});
     const user=await seed(host);
     let measured=300;
-    const {service,binding}=instrument(f,()=>({inputTokens:measured,lowerBound:measured}),
+    const {service,binding,decisions}=instrument(f,({selected})=>meter==="native"
+      ? {inputTokens:measured,lowerBound:measured,outputTokens:selected.size?256:50}
+      : {inputTokens:null,lowerBound:null,trusted:false},
       {applicationMode:"agent",forceThresholdPercentage:90,compressionMaxOutputTokens:128,autoCompress:true,
         compressionModel:"summary",compressionAttemptsPerModel:1,compressionWindowTokens:1});
     await service.compress();
@@ -78,10 +80,14 @@ test("a measured small request must not spend Force-only P1 on an inflated mater
     assert.equal(window,4000);
     const before=(await service.status({application:true})).application.candidates.backgroundCount;
     assert.ok(before>0);
-    await next(host,user,"still fits");
-    assert.equal((await service.status({application:true})).application.candidates.backgroundCount,before);
-    measured=window;
-    await next(host,user,"now measured above Force");
+    if(meter==="native"){
+      await next(host,user,"still fits");
+      assert.equal((await service.status({application:true})).application.candidates.backgroundCount,before);
+      measured=window;
+    }
+    await next(host,user,"now above Force");
+    assert.equal(decisions.at(-1)?.status,"apply");
+    assert.equal(decisions.at(-1).adoption,undefined);
     assert.equal((await service.status({application:true})).application.candidates.backgroundCount,0);
     assert.match(JSON.stringify(f.requests.at(-1)),/Compaction:/);
   } finally {await f.close();}
@@ -140,6 +146,7 @@ test("a single ongoing task can cut complete early pairs repeatedly; archived to
 
 for(const [name,fields,result] of [
   ["equal",{}, "send"], ["one over",{delta:1},"cut"],
+  ["output clamp released",{},"cut"],["changed route",{},"block"],
   ["unmanaged",{managed:false},"block"], ["protocol",{protocolComplete:false},"block"],
   ["uncertain",{lowerBound:0},"block"],["untrusted",{trusted:false},"block"],
   ["does not fit",{hardInputTokens:1},"block"],["no ceiling",{hardInputTokens:null,trusted:false},"send"],
@@ -153,7 +160,9 @@ for(const [name,fields,result] of [
     let bound;
     const {decisions,samples,binding}=instrument(f,({sample})=>{
       bound??=sample.inputTokens-(name==="equal"?0:1);
-      return {hardInputTokens:bound,...fields};
+      const variation=name==="output clamp released"?{outputTokens:sample.inputTokens>bound?100:4096}:
+        name==="changed route"&&sample.inputTokens<=bound?{api:"openai-responses"}:{};
+      return {hardInputTokens:bound,...variation,...fields};
     });
     const original=f.requests.length;
     await next(host,user,"NEW-USER");

@@ -32,9 +32,12 @@ export function ceiling(p: EncodedRequest) {
 	return p.cutTarget===null ? p.hardInputTokens : Math.min(p.hardInputTokens??Infinity, p.cutTarget);
 }
 
+// The host fixes route, model, output policy and authority for this previewer.
+// Pi can release its native output clamp as input shrinks. The projector never
+// specifies output; the host verifies the final fingerprint including that field.
 export function sameRequest(a: EncodedRequest,b: EncodedRequest) {
 	return a.requestId===b.requestId && a.workId===b.workId && a.managed===b.managed && a.api===b.api &&
-		a.hardInputTokens===b.hardInputTokens && a.cutTarget===b.cutTarget && a.outputTokens===b.outputTokens &&
+		a.hardInputTokens===b.hardInputTokens && a.cutTarget===b.cutTarget &&
 		JSON.stringify(a.protectedEntryIds)===JSON.stringify(b.protectedEntryIds);
 }
 

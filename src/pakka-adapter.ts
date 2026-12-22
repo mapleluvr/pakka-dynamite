@@ -644,15 +644,16 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 			const window=basisFrame.model.contextWindow;
 			const trigger=cleanupTrigger(config,window);
 			const limit=ceiling(encoded);
-			// A text estimate can overstate a repetitive tool result. With a
-			// measurement port, only this encoding may spend Force-only material.
-			for (let pass=0; pass<2; pass++) {
-				if (!tokenCount(encoded.inputTokens)) break;
-				const force=config.forceThresholdPercentage!==null && knownWindow(window) &&
-					encoded.inputTokens>=window*config.forceThresholdPercentage/100;
-				const over=limit!==null && encoded.inputTokens>limit;
-				if (!force && (pass>0 || (!over && (trigger===undefined || encoded.inputTokens<trigger)))) break;
-				const adopted=await active.adoptReady(projectionView,current,force,encoded.inputTokens);
+			// Prefer a trusted encoding over the text estimate. A host may offer
+			// previews on routes without an input meter; keep ordinary Force there.
+			for (let pass = 0; pass < 2; pass++) {
+				const measured = encoded.trusted && encoded.protocolComplete && tokenCount(encoded.inputTokens)
+					? encoded.inputTokens : undefined;
+				const force = active.shouldForce(current, config, measured);
+				const pressure = measured !== undefined &&
+					((limit !== null && measured > limit) || (trigger !== undefined && measured >= trigger));
+				if (!force && (pass > 0 || !pressure)) break;
+				const adopted = await active.adoptReady(projectionView, current, force, measured);
 				live();
 				if (adopted===current) break;
 				const checked=await encode(adopted);
