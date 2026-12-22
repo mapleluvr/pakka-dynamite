@@ -129,6 +129,13 @@ function identity(value: string) {
     throw new DynamiteSettingsError("invalid", "Invalid settings identity");
 }
 
+// The pre-workbench schema called manual-only adoption "agent". Interpret that
+// spelling on the read path only. The original version, request and bytes stay intact.
+function storedConfig(raw: unknown) {
+  if (raw && typeof raw === "object" && "applicationMode" in raw && raw.applicationMode === "agent")
+    return validateDynamiteConfig({ ...raw, applicationMode: "only-force-push" });
+  return validateDynamiteConfig(raw);
+}
 function storedReceipt(raw: unknown): DynamiteSettingsReceipt {
   if (
     !raw ||
@@ -166,7 +173,7 @@ function storedReceipt(raw: unknown): DynamiteSettingsReceipt {
     actorId: raw.actorId,
     requestId: raw.requestId,
     version: raw.version,
-    config: validateDynamiteConfig(raw.config),
+    config: storedConfig(raw.config),
   };
 }
 
@@ -208,7 +215,7 @@ export function createDynamiteSettings(options: {
           history: validateHistorianConfiguration(record.data?.history),
           version: record.version,
           config: record.data
-            ? validateDynamiteConfig(record.data.config)
+            ? storedConfig(record.data.config)
             : structuredClone(defaults),
         };
       }

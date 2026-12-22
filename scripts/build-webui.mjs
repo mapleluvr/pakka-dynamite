@@ -42,9 +42,10 @@ await copyFile(
   new URL("../src/webui/dynamite.css", import.meta.url),
   new URL("../dist/public/dynamite.css", import.meta.url),
 );
+const manifestJson = JSON.stringify(manifest) + "\n";
 await writeFile(
   new URL("../dist/manifest.json", import.meta.url),
-  JSON.stringify(manifest, null, 2) + "\n",
+  manifestJson,
 );
 await mkdir(new URL("../artifacts/", import.meta.url), { recursive: true });
 await writeFile(

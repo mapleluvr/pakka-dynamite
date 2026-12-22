@@ -16,7 +16,7 @@ test("governed inference: no returned attempt receipt cannot become artifact ado
   const owner=host.connect("strategy-owner",["real_context.write","context_artifacts.write","model.infer"]);
   owner.activateStrategy({id:DEFAULT_STRATEGY_ID,hooks:["real_context.write","context_artifacts.write"]});
   const binding=owner.bindStrategy(DEFAULT_STRATEGY_ID);
-  service=createDynamite(binding,{config:{autoCompress:true,protectedTail:{steps:2,tokens:1},compressionWindowTokens:1,compressionMaxWindowTokens:60000,compressionModel:"summary",compressionAttemptsPerModel:1,compressionMaxOutputTokens:64}});
+  service=createDynamite(binding,{config:{applicationMode:"automatic",forceThresholdPercentage:null,autoCompress:true,protectedTail:{steps:2,tokens:1},compressionWindowTokens:1,compressionMaxWindowTokens:60000,compressionModel:"summary",compressionAttemptsPerModel:1,compressionMaxOutputTokens:64}});
   await service.compress(); assert.equal(f.requests.filter(r=>r.model==="summary-local").length,1);
   assert.equal((await service.flush()).ok,true);
   service.configure({autoCompress:false});

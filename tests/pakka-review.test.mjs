@@ -8,7 +8,7 @@ for (const committed of [true, false])
 		let service;
 		try {
 			const host = await f.start(), user = await turns(host, committed ? 5 : 4), { owner, binding } = activate(host);
-			service = createDynamite(binding, { config: { ...smallConfig, autoCompress: true, compressionMaxWindowTokens: 10, compressionContextSteps: committed ? 0 : 2 } });
+			service = createDynamite(binding, { config: { ...smallConfig, applicationMode: "automatic", forceThresholdPercentage: null, autoCompress: true, compressionMaxWindowTokens: 10, compressionContextSteps: committed ? 0 : 2 } });
 			await service.compress();
 			const original = binding.readFrame().artifacts.records.filter(record => record.type === "block");
 			assert.equal(original.length, committed ? 4 : 3);
@@ -40,7 +40,7 @@ test("invalid committed coverage retires and permits a new valid prefix", async 
 		const host = await f.start();
 		const user = await turns(host);
 		const { owner, binding } = activate(host);
-		service = createDynamite(binding, { config: { ...smallConfig, autoCompress: true } });
+		service = createDynamite(binding, { config: { ...smallConfig, applicationMode: "automatic", forceThresholdPercentage: null, autoCompress: true } });
 		await service.compress();
 		assert.equal((await service.flush()).ok, true);
 		const first = binding.readFrame().artifacts.records.find((record) => record.type === "block");
@@ -124,6 +124,8 @@ for (const fallback of [false, true])
 			service = createDynamite(binding, {
 				config: {
 					...smallConfig,
+					applicationMode: "automatic",
+					forceThresholdPercentage: null,
 					autoCompress: true,
 					compressionAttemptsPerModel: 2,
 					compressionMaxOutputTokens: 64,
@@ -171,7 +173,7 @@ for (const reported of [false, true])
 			const host = await f.start();
 			await turns(host);
 			const { binding } = activate(host);
-			service = createDynamite(binding, { config: { ...smallConfig, autoCompress: true } });
+			service = createDynamite(binding, { config: { ...smallConfig, applicationMode: "automatic", forceThresholdPercentage: null, autoCompress: true } });
 			await service.compress();
 			const audit = binding.audit()[0];
 			assert.equal(audit.status, "completed");

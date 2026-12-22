@@ -72,7 +72,7 @@ for (const meter of ["native", "estimate"]) test(`Force-only P1 uses ${meter} pr
     const {service,binding,decisions}=instrument(f,({selected})=>meter==="native"
       ? {inputTokens:measured,lowerBound:measured,outputTokens:selected.size?256:50}
       : {inputTokens:null,lowerBound:null,trusted:false},
-      {applicationMode:"agent",forceThresholdPercentage:90,compressionMaxOutputTokens:128,autoCompress:true,
+      {applicationMode:"only-force-push",forceThresholdPercentage:90,compressionMaxOutputTokens:128,autoCompress:true,
         compressionModel:"summary",compressionAttemptsPerModel:1,compressionWindowTokens:1});
     await service.compress();
     service.configure({autoCompress:false});

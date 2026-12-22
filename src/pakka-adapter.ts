@@ -14,7 +14,7 @@ import type {
 } from "@pakka/agent";
 import { DatabaseSync } from "node:sqlite";
 import { pairProjection, type PairSubmission, type PairReceipt } from "./tool-pairs.ts";
-import { createContextIndex, createContextReader, type ContextIndex, type ContextSearch, type ContextRead } from "./context-retrieval.ts";
+import { createContextIndex, createContextReader, type ContextIndex, type ContextExpand, type ContextSearch, type ContextRead } from "./context-retrieval.ts";
 import { contextDocuments } from "./context-documents.ts";
 import { orderedReplacements } from "./projection.ts";
 import { buildSnapshot, candidates, appliedCommittedBlocks, withHistoryCut, type Snapshot } from "./snapshot.ts";
@@ -31,9 +31,12 @@ import { markedText, type EntryLike, type MessageLike } from "./entries.ts";
 import type { CompressionJob, ProjectionResult, RuntimeFrame, RuntimePorts } from "./ports.ts";
 import {
 	DynamiteRuntime,
+	type ArtifactsInspection,
+	type ChangesInspection,
 	type CompressionTrigger,
 	type DynamiteStatus,
 	type FlushResult,
+	type ProjectionInspection,
 	type QueueResult,
 } from "./runtime.ts";
 import { parseTags, type TagTarget } from "./tags.ts";
@@ -60,6 +63,53 @@ export type DynamiteOptions = {
 	};
 	notify?: (message: string, level?: "info" | "warning" | "error") => void;
 };
+export type DetailedSearchResult = {
+	indexComplete: boolean;
+	scanComplete: boolean;
+	nextCursor: string | null;
+	sourceGroups: readonly {
+		entryId: string;
+		docId: string;
+		version: string;
+		ordinal: number | null;
+		role: string | null;
+		resident: boolean;
+		reduced: boolean;
+		coveredByBlockId: number | null;
+		sourceStatus: "current" | "stale";
+		hits: readonly {
+			excerpt: string;
+			offset: number;
+			end: number;
+			length: number;
+		}[];
+	}[];
+	derivedNav: readonly {
+		id: string;
+		version: string;
+		kind: "p1" | "p2" | "p3" | "p4" | "book";
+		resident: boolean;
+		sourceStatus: "current" | "stale";
+		sourceEntryIds: readonly string[];
+		sourceRefs: readonly { entryId: string; id: string; version: string }[];
+		excerpt: string;
+		offset: number;
+		end: number;
+	}[];
+};
+export type DetailedExpandResult = {
+	id: string;
+	version: string;
+	kind: "raw" | "p1" | "p2" | "p3" | "p4" | "book";
+	resident: boolean;
+	reduced: boolean;
+	coveredByBlockId: number | null;
+	sourceStatus: "current" | "stale";
+	text: string;
+	offset: number;
+	nextOffset: number | null;
+	totalLength: number;
+};
 export type DynamiteService = {
 	history(): HistoryView;
 	historySource(query:HistoryQuery): HistorySource;
@@ -71,6 +121,11 @@ export type DynamiteService = {
 	pairReceipt(id:string):Promise<PairReceipt|undefined>;
 	search(input: Omit<ContextSearch, "scope">): ReturnType<ContextIndex["search"]>;
 	expand(input: ContextRead): ReturnType<ContextIndex["expand"]>;
+	searchDetailed(input: Omit<ContextSearch, "scope">): DetailedSearchResult;
+	expandDetailed(input: Omit<ContextExpand, "scope">): DetailedExpandResult;
+	inspectProjection(options?: { offset?: number; limit?: number }): Promise<ProjectionInspection>;
+	inspectChanges(): Promise<ChangesInspection>;
+	inspectArtifacts(options?: { offset?: number; limit?: number }): Promise<ArtifactsInspection>;
 	reduce(tags: string | readonly TagTarget[]): Promise<QueueResult>;
 	flush(): Promise<FlushResult>;
 	status(options?: { application?: boolean }): Promise<DynamiteStatus>;
@@ -718,7 +773,7 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 		});
 		const {key:modelKey,provider,model}=frame.model;
 		const count=options.feedback?.countText;
-		return createContextReader(index,data,data.entries,count&&(text=>count(text,{key:modelKey,provider,model})),sourceScope);
+		return { index, scope: data.scope, frame, metadata: new Map(data.documents.map(doc=>[doc.id,doc])), ...createContextReader(index,data,data.entries,count&&(text=>count(text,{key:modelKey,provider,model})),sourceScope) };
 	}
 	function historySnapshot() {
 		const {frame} = current();
@@ -757,6 +812,146 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 			const result = value.expand(input);
 			current();
 			return result;
+		},
+		searchDetailed(input: Omit<ContextSearch, "scope">): DetailedSearchResult {
+			const value = indexed(undefined,input);
+			const page = value.search(input);
+			const snap = buildSnapshot({ frame: toRuntimeFrame(value.frame), protectedTail: config.protectedTail });
+			const reducedEntries = new Set(snap.state.applied.flatMap((t) => (t.kind === "message" ? [t.entryId] : [])));
+			const coveredBy = new Map<string, number>();
+			for (const blockId of snap.state.committedBlockIds) {
+				if (snap.state.retiredBlockIds.has(blockId)) continue;
+				const block = snap.state.blocks.get(blockId);
+				if (!block) continue;
+				for (const id of block.originalBlockIds) coveredBy.set(id, blockId);
+			}
+			const groupMap = new Map<string, {
+				entryId: string;
+				docId: string;
+				version: string;
+				ordinal: number | null;
+				role: string | null;
+				resident: boolean;
+				reduced: boolean;
+				coveredByBlockId: number | null;
+				sourceStatus: "current" | "stale";
+				hits: { excerpt: string; offset: number; end: number; length: number }[];
+			}>();
+			const derivedNav: DetailedSearchResult["derivedNav"][number][] = [];
+			for (const hit of page.hits) {
+				if (hit.kind === "raw") {
+					const entryId = hit.sourceEntryIds[0] ?? hit.id.replace(/^entry:/, "");
+					let group = groupMap.get(hit.id);
+					if (!group) {
+						group = {
+							entryId,
+							docId: hit.id,
+							version: hit.version,
+							ordinal: snap.ordinals.get(entryId) ?? null,
+							role: hit.role ?? null,
+							resident: hit.resident,
+							reduced: reducedEntries.has(entryId),
+							coveredByBlockId: coveredBy.get(entryId) ?? null,
+							sourceStatus: hit.sourceStatus ?? "current",
+							hits: [],
+						};
+						groupMap.set(hit.id, group);
+					}
+					if (group.hits.length < 16) {
+						group.hits.push({
+							excerpt: hit.excerpt,
+							offset: hit.offset,
+							end: hit.end,
+							length: Math.max(0, hit.end - hit.offset),
+						});
+					}
+				} else if (derivedNav.length < 32) {
+					derivedNav.push({
+						id: hit.id,
+						version: hit.version,
+						kind: hit.kind,
+						resident: hit.resident,
+						sourceStatus: hit.sourceStatus ?? "current",
+						sourceEntryIds: [...hit.sourceEntryIds].slice(0, 32),
+						sourceRefs: (hit.sourceRefs ?? []).slice(0, 16),
+						excerpt: hit.excerpt,
+						offset: hit.offset,
+						end: hit.end,
+					});
+				}
+			}
+			current();
+			return {
+				indexComplete: page.complete,
+				scanComplete: page.scanComplete,
+				nextCursor: page.cursor ?? null,
+				sourceGroups: [...groupMap.values()],
+				derivedNav,
+			};
+		},
+		expandDetailed(input: Omit<ContextExpand, "scope">): DetailedExpandResult {
+			const value = indexed();
+			const result = value.index.expand({ ...input, scope: value.scope });
+			const meta = value.metadata.get(input.id);
+			const snap = buildSnapshot({ frame: toRuntimeFrame(value.frame), protectedTail: config.protectedTail });
+			const entryId = meta?.kind === "raw" ? (meta.sourceEntryIds[0] ?? input.id.replace(/^entry:/, "")) : null;
+			const reduced = entryId
+				? snap.state.applied.some((t) => t.kind === "message" && t.entryId === entryId)
+				: false;
+			let coveredByBlockId: number | null = null;
+			if (entryId) {
+				for (const blockId of snap.state.committedBlockIds) {
+					if (snap.state.retiredBlockIds.has(blockId)) continue;
+					if (snap.state.blocks.get(blockId)?.originalBlockIds.includes(entryId)) {
+						coveredByBlockId = blockId;
+						break;
+					}
+				}
+			}
+			current();
+			return {
+				id: result.id,
+				version: result.version,
+				kind: meta?.kind ?? "raw",
+				resident: meta?.resident ?? false,
+				reduced,
+				coveredByBlockId,
+				sourceStatus: meta?.sourceStatus ?? "current",
+				text: result.text,
+				offset: result.offset,
+				nextOffset: result.nextOffset ?? null,
+				totalLength: meta?.text.length ?? result.offset + result.text.length,
+			};
+		},
+		async inspectProjection(options?: { offset?: number; limit?: number }) {
+			const active = current();
+			const result = await active.runtime.inspectProjection(view(), options);
+			const docs = indexed().metadata;
+			current();
+			return {
+				...result,
+				spans: result.spans.map((span) => ({
+					...span,
+					docVersion: span.docId ? (docs.get(span.docId)?.version ?? null) : null,
+				})),
+			};
+		},
+		async inspectChanges() {
+			const result = await current().runtime.inspectChanges(view());
+			current();
+			return result;
+		},
+		async inspectArtifacts(options?: { offset?: number; limit?: number }) {
+			const result = await current().runtime.inspectArtifacts(view(), options);
+			const docs = indexed().metadata;
+			current();
+			return {
+				...result,
+				items: result.items.map((item) => ({
+					...item,
+					docVersion: docs.get(item.docId)?.version ?? null,
+				})),
+			};
 		},
 		async reduce(tags: string | readonly TagTarget[]) {
 			const active = current().runtime;
@@ -957,6 +1152,9 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 				(await active.changes(view(invocation))).find(change => change.id===args.id) ?? {id:args.id,state:"not-found"};
 		}
 		else if (name === "ctx_compress") {
+			if (config.applicationMode === "automatic") {
+				throw Error("ctx_compress is disabled when applicationMode is automatic; switch to only-force-push to queue manual compression changes.");
+			}
 			if (typeof args.id !== "string" || typeof args.tags !== "string") throw Error("Compression requires id and tags");
 			if (typeof args.replacementText === "string" && args.instructions === undefined) {
 				result = await active.submitCompression({ id: args.id, tags: args.tags, replacementText: args.replacementText, ...(typeof args.reason === "string" ? { reason: args.reason } : {}) }, view(invocation));

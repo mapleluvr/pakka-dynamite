@@ -189,6 +189,8 @@ test("automatic compression starts after a real projected request and is observa
 			user = await turns(host),
 			{ binding } = activate(host);
 		service = install(binding, {
+			applicationMode: "automatic",
+			forceThresholdPercentage: null,
 			autoCompress: true,
 			compressionMaxOutputTokens: 64,
 		});

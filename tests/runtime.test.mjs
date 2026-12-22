@@ -39,6 +39,8 @@ function setup({ entries = conversation(), usage } = {}) {
 	const agentDir = mkdtempSync(join(tmpdir(), "dynamite-"));
 	writeConfig(agentDir, {
 		enabled: true,
+		applicationMode: "automatic",
+		forceThresholdPercentage: null,
 		threshold: { mode: "percentage", percentage: 65 },
 		protectedTail: { steps: 2, tokens: 1 },
 		queueThresholdTokens: 30000,
@@ -636,6 +638,7 @@ const summary = {
 function withSmallWindow(agentDir, extra = {}) {
 	writeConfig(agentDir, {
 		enabled: true,
+		applicationMode: "automatic",
 		threshold: { mode: "percentage", percentage: 65 },
 		protectedTail: { steps: 2, tokens: 1 },
 		queueThresholdTokens: 30000,

@@ -172,6 +172,8 @@ export function install(f, config = {}, options = {}) {
 	const service = createDynamite(binding, {
 		...options,
 		config: {
+			applicationMode: "automatic",
+			forceThresholdPercentage: null,
 			protectedTail: { steps: 2, tokens: 1 },
 			compressionWindowTokens: 1,
 			compressionMaxWindowTokens: 60000,

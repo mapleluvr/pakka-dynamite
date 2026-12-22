@@ -200,7 +200,7 @@ function setup(extra = {}) {
 	const ports = { append: async ({ expectedVersion, records: incoming }) => { assert.equal(expectedVersion, data.version); data.records.push(...structuredClone(incoming)); data.version = String(Number(data.version) + 1); return { status: "committed", version: data.version }; },
 		createJob: async (scope) => { scopes.push(scope); return { signal: new AbortController().signal, check: async () => {}, infer: async (request) => { calls.push(request); return summary; } }; },
 		audit: async (outcome) => { audit.push(outcome); } };
-	const config = { enabled: true, autoCompress: true, protectedTail: { steps: 2, tokens: 1 }, compressionWindowTokens: 1, compressionMaxWindowTokens: 5, compressionAttemptsPerModel: 2, ...extra };
+	const config = { enabled: true, applicationMode: "automatic", forceThresholdPercentage: null, autoCompress: true, protectedTail: { steps: 2, tokens: 1 }, compressionWindowTokens: 1, compressionMaxWindowTokens: 5, compressionAttemptsPerModel: 2, ...extra };
 	const runtime = new DynamiteRuntime({ config, ports, version: "0.1.0" });
 	return { runtime, view, ports, config, entries, data, calls, scopes, audit, state };
 }

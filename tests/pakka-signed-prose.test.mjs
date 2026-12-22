@@ -58,7 +58,7 @@ test("preserve signed prose on Anthropic HTTP; attach addresses to a later recei
   const setup = { models, endpoint:undefined, apiKey:undefined, model:"local/strict-local",
     tools:[{name:"stamp",description:"One effect",parameters:{type:"object",properties:{}},
       async execute(){ effects++; return "RECEIPT:" + "x".repeat(3000); }}] };
-  const config = {applicationMode:"agent",autoCompress:false};
+  const config = {applicationMode:"only-force-push",autoCompress:false};
   const wire = () => JSON.stringify(f.requests.at(-1).messages);
   const replies = () => f.requests.at(-1).messages.filter(m=>m.role==="assistant").map(m=>m.content);
   try {

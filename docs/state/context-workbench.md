@@ -204,7 +204,7 @@ Dynamite 用 `prefix-cache-ledger` 追踪发给模型的提示。绑定当前路
 
 ### 何时应用变更
 
-每次构造请求时先核对来源、权限、版本、当前覆盖、保护区和工具协议。普通模式 `agent` 只选就绪的主动变更，`automatic` 还可选有效后台 P1；冲突时主动选择优先。提交前沿单一 Context Writer 重验。生成、排队、采纳、本次请求采用与实际用量分别可查。
+每次构造请求时先核对来源、权限、版本、当前覆盖、保护区和工具协议。普通模式 `only-force-push` 只选就绪的主动变更，`automatic` 还可选有效后台 P1，并关闭新的 `ctx_compress` 提交，按原 `id` 核对仍可用；冲突时主动选择优先。提交前沿单一 Context Writer 重验。生成、排队、采纳、本次请求采用与实际用量分别可查。
 
 | 机会或压力 | 行为 |
 | --- | --- |
@@ -218,7 +218,7 @@ Dynamite 用 `prefix-cache-ledger` 追踪发给模型的提示。绑定当前路
 
 本轮已决定应用的变更足以缓解容量压力时，可推迟仅为腾出空间的后台生成。等待该生成结果才能生效的操作不得用于这一判断。显式委托、独立产物加工与 History Book 记史各循其授权和预算。发送前按最终请求复核，提示后的未来行动不能抵扣本次占用。
 
-后台生成、普通应用模式、提示和 Force 分别配置。旧配置沿用 `automatic`、`autoCompress=false`、Force 未启用、Sidekick 关闭。
+后台生成、普通应用模式、提示和 Force 分别配置。新 Conversation 默认 `only-force-push`、`autoCompress=false`、Force 90%、Sidekick 关闭。原设置和保存回执中的 `agent` 按 `only-force-push` 读取，保留原版本、显式 `automatic` 与 Force 空值；新保存使用当前模式名。
 
 ### 本地容量拒绝
 

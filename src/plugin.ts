@@ -1,6 +1,18 @@
-import { createHistorianSession, type RuntimeContextSource, type ToolInvocationScope, type HistorianSession } from "@pakka/agent";
+import {
+  createHistorianSession,
+  type RuntimeContextSource,
+  type ToolInvocationScope,
+  type HistorianSession,
+} from "@pakka/agent";
 import { join, dirname } from "node:path";
 import { createHistorian, type Historian } from "./historian.ts";
+import {
+  historianEvidence,
+  type HistorianEvidenceTarget,
+} from "./historian-evidence.ts";
+import { createHistoryBookService } from "./history-book.ts";
+import { HistoryError, type HistoryClient } from "./history-contracts.ts";
+import { digest } from "./history-tree.ts";
 import type { HistorianConfiguration } from "./settings.ts";
 import type {
   Runtime,
@@ -22,27 +34,115 @@ import {
 import { createDynamiteSettings } from "./settings.ts";
 import {
   createDynamiteWorkbench,
+  type DynamiteAppClient,
+  type DynamiteConversationListItem,
+  type DynamiteSidekickBinding,
   type DynamiteWorkbenchClient,
   type Interruption,
 } from "./workbench.ts";
 import type { DynamiteConfig } from "./config.ts";
 import { sameTarget } from "./webui/contract.ts";
 import type { ContextIndex } from "./context-retrieval.ts";
-import { createDynamiteSidekick, type DynamiteSidekick, type SidekickDelivery } from "./sidekick.ts";
+import {
+  createDynamiteSidekick,
+  type DynamiteSidekick,
+  type SidekickDelivery,
+} from "./sidekick.ts";
 
 export interface DynamitePluginOptions {
   readonly feedback?: DynamiteOptions["feedback"];
   /** Dedicated per-Conversation index, including its lifecycle, is owned by this integrator. */
   readonly contextIndex?: (target: ConversationRef) => ContextIndex;
   readonly profiles?: readonly string[];
-  readonly materialState?: (target: ConversationRef, check: () => void) => Promise<{revision: string; needsAttention: boolean; description: string; taskComplete?: boolean}>;
+  readonly materialState?: (
+    target: ConversationRef,
+    check: () => void,
+  ) => Promise<{
+    revision: string;
+    needsAttention: boolean;
+    description: string;
+    taskComplete?: boolean;
+  }>;
   /** Explicit host transport; omission provides passive request hints only. */
-  readonly sidekickDelivery?: (target: ConversationRef, check: () => void) => SidekickDelivery;
+  readonly sidekickDelivery?: (
+    target: ConversationRef,
+    check: () => void,
+  ) => SidekickDelivery;
+  /** Optional independent raw-source evidence check for split-auth History Book inspection. */
+  readonly checkEvidence?: (
+    actorId: string,
+    target: HistorianEvidenceTarget,
+  ) => void;
   readonly defaults?: Partial<DynamiteConfig>;
   readonly compressionSession?: { readonly maxCalls: number };
   /** Explicit administrator restriction; omit for personal mode and unrestricted collaboration. */
   readonly modelKeys?: readonly string[];
 }
+
+function openReadOnlyBook(input: {
+  readonly runtime: Runtime;
+  readonly source: ConversationRef;
+  readonly actorId: string;
+  readonly checkRead: () => void;
+  readonly checkEvidence?: (
+    actorId: string,
+    target: HistorianEvidenceTarget,
+  ) => void;
+}): HistoryClient {
+  const { runtime, source, actorId, checkRead, checkEvidence } = input;
+  const bookSource = {
+    sessionId: source.sessionId,
+    conversationId: source.conversationId,
+    namespace: DEFAULT_STRATEGY_ID,
+  };
+  const bookId = digest([
+    bookSource.sessionId,
+    bookSource.conversationId,
+    bookSource.namespace,
+  ]);
+  const prefix = "book-" + bookId + ":";
+  const store = runtime.records({ namespace: "dynamite.books" });
+  const guardRead = () => {
+    try {
+      checkRead();
+    } catch {
+      throw new HistoryError("denied", "History Book read authority refused");
+    }
+  };
+  const evidence = historianEvidence({
+    runtime,
+    source,
+    strategyId: DEFAULT_STRATEGY_ID,
+    store,
+    prefix,
+    check: () => guardRead,
+    uniform: !checkEvidence,
+    checkTarget(id, target) {
+      if (!checkEvidence) return;
+      try {
+        checkEvidence(id, Object.freeze(target));
+      } catch {
+        throw new HistoryError("denied", "History evidence authority refused");
+      }
+    },
+  });
+  const service = createHistoryBookService({
+    records: store,
+    source: bookSource,
+    check(_id, action) {
+      if (action !== "read" && action !== "receipt") {
+        throw new HistoryError("denied", "Read-only History Book client");
+      }
+      guardRead();
+    },
+    checkEvidence: evidence.checkEvidence,
+    validateEvidence: evidence.validate,
+    evidenceKeys: evidence.keys,
+    readEvidencePage: evidence.page,
+  });
+  return service.connect({ id: actorId, check: guardRead });
+}
+
 /** Trusted assembly of the domain service; no native model registry or credentials enter this plugin. */
 export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
   const domains = new WeakMap<Runtime, ReturnType<typeof domain>>();
@@ -50,7 +150,12 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
   const tools = createDynamiteTools(scope => {
     if (!scope) throw Error("Missing tool invocation scope");
     for (const row of bindings) {
-      try { row.check(); row.invocation(scope); } catch { continue; }
+      try {
+        row.check();
+        row.invocation(scope);
+      } catch {
+        continue;
+      }
       return row.service;
     }
     throw Error("No authorized Dynamite service for this invocation");
@@ -79,6 +184,7 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
         service: DynamiteService;
         interruption: () => Interruption | null;
         historian?: Historian;
+        sidekick?: DynamiteSidekickBinding;
         configureHistory: (
           config: HistorianConfiguration | null,
           check: () => void,
@@ -109,6 +215,18 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
           service: row.service,
           interruption: row.interruption,
           historian: row.historian,
+          sidekick: row.sidekick,
+          openBook: (actorId, checkRead) =>
+            openReadOnlyBook({
+              runtime,
+              source: target,
+              actorId,
+              checkRead: () => {
+                check();
+                checkRead();
+              },
+              checkEvidence: options.checkEvidence,
+            }),
           configureHistory: row.configureHistory,
           models: models.filter(
             (model) =>
@@ -155,7 +273,7 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
     const state = get(runtime);
     let closed = false;
     const check = () => {
-      if (closed) throw Error('Dynamite binding closed');
+      if (closed) throw Error("Dynamite binding closed");
       if (
         !runtime
           .view()
@@ -212,7 +330,7 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
           strategyId: DEFAULT_STRATEGY_ID,
           actor: { id: "dynamite-historian", check },
           check: () => check(),
-          checkEvidence: "source-read",
+          checkEvidence: options.checkEvidence ?? "source-read",
           ...config,
           openSession: () =>
             (historySession ??= createHistorianSession({
@@ -248,9 +366,24 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
             },
         compressionSession: options.compressionSession,
       });
+      const sidekick = createDynamiteSidekick({
+        records: runtime.records({ namespace: "dynamite.sidekicks" }),
+        key: JSON.stringify([target.sessionId, target.conversationId]),
+        check,
+        delivery: options.sidekickDelivery?.(target, check),
+      });
+      const catalog = runtime.catalog({
+        namespace: "dynamite.invocations",
+        maxPending: 1,
+      });
       state.services.set(target.conversationId, {
         target,
         service,
+        sidekick: {
+          settled: sidekick,
+          hasMaterialState: typeof options.materialState === "function",
+          hasDelivery: typeof options.sidekickDelivery === "function",
+        },
         configureHistory,
         interruption() {
           if (!input || !interruption || closed) return null;
@@ -261,8 +394,6 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
         },
       });
       await configureHistory(saved.history, check);
-      const sidekick = createDynamiteSidekick({records:runtime.records({namespace:'dynamite.sidekicks'}),key:JSON.stringify([target.sessionId,target.conversationId]),check,delivery:options.sidekickDelivery?.(target,check)});
-      const catalog = runtime.catalog({namespace:'dynamite.invocations',maxPending:1});
       registered={target,service,sidekick,check,invocation:scope=>catalog.checkInvocation(target,scope)};
       bindings.add(registered);
       let observing = false;
@@ -290,10 +421,17 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
         void (async()=>{
           await host.waitForIdle();check();
           if (!service.config().sidekick) return;
-          const material=await options.materialState!(target,check);check();
-          await sidekick.observe({kind:'settled',...material});
-          if(options.sidekickDelivery)await sidekick.deliver();
-        })().catch(()=>{/* No model replay; pending/unknown delivery remains inspectable. */}).finally(()=>{observing=false;});
+          const material = await options.materialState!(target, check);
+          check();
+          await sidekick.observe({ kind: "settled", ...material });
+          if (options.sidekickDelivery) await sidekick.deliver();
+        })()
+          .catch(() => {
+            /* No model replay; pending/unknown delivery remains inspectable. */
+          })
+          .finally(() => {
+            observing = false;
+          });
       });
     } catch (error) {
       await historian?.close();
@@ -324,11 +462,104 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
     context: PocketServiceContext & {
       runtimeFor?: (target: ConversationRef) => Runtime;
     },
-  ): ExtensionService<DynamiteWorkbenchClient> {
+  ): ExtensionService<DynamiteWorkbenchClient | DynamiteAppClient> {
     return {
       permission: "read",
       bind(actor, target, check) {
-        if (!target) throw Error("Dynamite requires a Conversation target");
+        if (!target) {
+          return Object.freeze<DynamiteAppClient>({
+            async listConversations(query = "") {
+              if (typeof query !== "string" || query.length > 256)
+                throw Error("Invalid conversation search");
+              check();
+              context.people.current(actor);
+              let rows: readonly {
+                readonly ref: ConversationRef;
+                readonly name: string;
+                readonly archived: boolean;
+              }[];
+              if (context.workspace) {
+                const nav = await context.workspace.bind(actor).navigation();
+                check();
+                rows = nav.map((row) => ({
+                  ref: row.ref,
+                  name: row.name,
+                  archived: row.archived,
+                }));
+              } else {
+                rows = context.runtime.view().conversations.map((ref) => ({
+                  ref,
+                  name: ref.key || ref.conversationId,
+                  archived: false,
+                }));
+              }
+              const needle = query.trim().toLowerCase();
+              const authorized: typeof rows[number][] = [];
+              for (const row of rows) {
+                try {
+                  check();
+                  context.people.check(
+                    actor,
+                    "read",
+                    context.people.resourceId(row.ref),
+                  );
+                } catch {
+                  continue;
+                }
+                if (
+                  needle &&
+                  !`${row.name} ${row.ref.key} ${row.ref.conversationId} ${row.ref.sessionId}`
+                    .toLowerCase()
+                    .includes(needle)
+                ) {
+                  continue;
+                }
+                authorized.push(row);
+              }
+              const truncated = authorized.length > 128;
+              const items: DynamiteConversationListItem[] = [];
+              for (const row of authorized.slice(0, 128)) {
+                let targetRuntime: Runtime | null = null;
+                try {
+                  targetRuntime =
+                    context.runtimeFor?.(row.ref) ?? context.runtime;
+                } catch {
+                  targetRuntime = null;
+                }
+                let available = false;
+                let summary: DynamiteConversationListItem["summary"] = null;
+                if (targetRuntime) {
+                  try {
+                    const info = await get(
+                      targetRuntime,
+                    ).workbench.summarizeConversation(row.ref, () => {
+                      check();
+                      context.people.check(
+                        actor,
+                        "read",
+                        context.people.resourceId(row.ref),
+                      );
+                    });
+                    available = info.available;
+                    summary = info.summary;
+                  } catch {
+                    available = false;
+                    summary = null;
+                  }
+                }
+                items.push({
+                  ref: structuredClone(row.ref),
+                  name: row.name,
+                  archived: row.archived,
+                  available,
+                  summary,
+                });
+              }
+              check();
+              return structuredClone({ items, truncated });
+            },
+          });
+        }
         const runtime = context.runtimeFor?.(target) ?? context.runtime;
         const person = context.people.current(actor);
         const ref = structuredClone(target);
@@ -347,5 +578,11 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
       },
     };
   }
-  return Object.freeze({ policies, tools, contextSource, setupConversation, service });
+  return Object.freeze({
+    policies,
+    tools,
+    contextSource,
+    setupConversation,
+    service,
+  });
 }

@@ -67,6 +67,25 @@ import type {
 	CompressionScope,
 	ProjectionResult,
 } from "./ports.ts";
+import {
+	buildArtifactsInspection,
+	buildChangesInspection,
+	buildProjectionInspection,
+	type ArtifactsInspection,
+	type ChangesInspection,
+	type ProjectionInspection,
+} from "./runtime-inspection.ts";
+export type {
+	ArtifactBlockInspection,
+	ArtifactsInspection,
+	BackgroundCandidateItem,
+	ChangeCompressionItem,
+	ChangeReduceItem,
+	ChangesInspection,
+	ProjectionInspection,
+	ProjectionSpanKind,
+	ProjectionSpanView,
+} from "./runtime-inspection.ts";
 export type { HostBase, HostView } from "./ports.ts";
 import { parseTags, type TagTarget } from "./tags.ts";
 import {
@@ -524,13 +543,25 @@ export class DynamiteRuntime {
 		return summaryRanges;
 	}
 
+	#assertManualCompressionAllowed(config: DynamiteConfig): void {
+		if (config.applicationMode === "automatic") {
+			throw new Error(
+				"ctx_compress is disabled when applicationMode is automatic; switch to only-force-push to queue manual compression changes.",
+			);
+		}
+	}
+
 	async prepareCompilation(input: {id:string;tags:string}, view:HostView):Promise<ContextCompilation> {
+		const config = this.config(view);
+		this.#assertManualCompressionAllowed(config);
 		input = structuredClone(input);
-		const snapshot=await this.#snapshot(view,this.config(view));
+		const snapshot=await this.#snapshot(view,config);
 		const preview=resolveCompression({...input,replacementText:'prepared source'},snapshot,this.#nextBlockId(snapshot),this.#now());
 		const messages=snapshot.visible.filter(e=>preview.originalBlockIds.includes(e.entryId)).flatMap(e=>e.messages);
 		return Object.freeze({source:structuredClone({operationId:input.id,sessionId:snapshot.identity.sessionId,entryIds:preview.originalBlockIds,contentVersions:preview.sourceContentVersions!,messages}),submit:async(replacementText:string)=>{
-			const current=await this.#snapshot(view,this.config(view));this.#checkLifecycle(snapshot,current);
+			const activeConfig = this.config(view);
+			this.#assertManualCompressionAllowed(activeConfig);
+			const current=await this.#snapshot(view,activeConfig);this.#checkLifecycle(snapshot,current);
 			const ids=preview.originalBlockIds,versions=new Map(current.visible.map(e=>[e.entryId,e.contentVersion]));
 			if(ids.some((id,i)=>versions.get(id)!==preview.sourceContentVersions![i]))throw Error('Compiler source version changed');
 			const retry=[...current.state.blocks.values()].find(b=>b.change?.id===input.id);
@@ -542,10 +573,12 @@ export class DynamiteRuntime {
 		}});
 	}
 
-	/** Persist a source-bound Agent replacement; ordinary triggers adopt it later. */
+	/** Persist a source-bound Agent replacement; ordinary triggers adopt it later. Disabled in automatic mode. */
 	async submitCompression(input: CompressionSubmission, view: HostView): Promise<CompressionReceipt> {
+		const config = this.config(view);
+		this.#assertManualCompressionAllowed(config);
 		const digest = submissionDigest(input);
-		const snapshot = await this.#snapshot(view, this.config(view));
+		const snapshot = await this.#snapshot(view, config);
 		const previous = [...snapshot.state.blocks.values()].find(block => block.change?.id === input.id);
 		if (previous) {
 			if (previous.change!.digest !== digest) throw Error("Compression identity reused for different content");
@@ -557,9 +590,11 @@ export class DynamiteRuntime {
 	}
 
 	async delegateCompression(input: { id: string; tags: string; instructions: string }, view: HostView, trigger: CompressionTrigger): Promise<CompressionReceipt> {
+		const config = this.config(view);
+		this.#assertManualCompressionAllowed(config);
 		const submitted = { id: input.id, tags: input.tags, replacementText: input.instructions };
 		const digest = submissionDigest(submitted);
-		const snapshot = await this.#snapshot(view, this.config(view));
+		const snapshot = await this.#snapshot(view, config);
 		const prior = [...snapshot.state.blocks.values()].find(block => block.change?.id === input.id);
 		if (prior) {
 			if (prior.change!.digest !== digest) throw Error("Compression identity reused for different instructions");
@@ -616,7 +651,9 @@ export class DynamiteRuntime {
 
 	async editPairs(input:PairSubmission,view:HostView):Promise<PairReceipt> {
 		const submitted=structuredClone(input);
-		const snapshot=await this.#snapshot(view,this.config(view));
+		const config = this.config(view);
+		this.#assertManualCompressionAllowed(config);
+		const snapshot=await this.#snapshot(view,config);
 		if(this.#delegates.has(submitted.id)||snapshot.state.runs.some(r=>r.planId===submitted.id))throw Error("Compression identity reused");
 		const {receipt,record}=pairView(snapshot).submit(submitted,this.#now());
 		if(record)await this.#write(snapshot,[record]);
@@ -1430,6 +1467,40 @@ export class DynamiteRuntime {
 		};
 		freeze(result);
 		return result;
+	}
+
+	/** Read-only residency and occupancy projection inspection; performs zero model calls or mutations. */
+	async inspectProjection(
+		view: HostView,
+		options?: { offset?: number; limit?: number },
+	): Promise<ProjectionInspection> {
+		const config = this.config(view);
+		const snapshot = await this.#snapshot(view, config);
+		const committed = appliedCommittedBlocks(snapshot);
+		return buildProjectionInspection({
+			snapshot,
+			config,
+			requestEstimate: this.#requestEstimate(snapshot),
+			inFlight: this.#inFlight.has(snapshot.path),
+			throughStep: this.#candidateThroughStep(snapshot, committed),
+			...options,
+		});
+	}
+
+	/** Read-only pending/applied changes, reduce queue and background candidates; performs zero model calls. */
+	async inspectChanges(view: HostView): Promise<ChangesInspection> {
+		const config = this.config(view);
+		const snapshot = await this.#snapshot(view, config);
+		return buildChangesInspection(snapshot, config);
+	}
+
+	/** Read-only paginated P1–P4 block inspection; performs zero model calls. */
+	async inspectArtifacts(
+		view: HostView,
+		options?: { offset?: number; limit?: number },
+	): Promise<ArtifactsInspection> {
+		const snapshot = await this.#snapshot(view, this.config(view));
+		return buildArtifactsInspection(snapshot, options);
 	}
 
 	/** Highest step a ready candidate would cover (0 when none). */

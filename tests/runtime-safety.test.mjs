@@ -15,7 +15,7 @@ function setup(config = {}) {
 	const agentDir = mkdtempSync(join(tmpdir(), "dynamite-safety-"));
 	const session = SessionManager.inMemory(agentDir), ids = [];
 	for (let i = 1; i <= 8; i++) ids.push(session.appendMessage({ role: "assistant", content: [{ type: "text", text: `step-${i}` }], timestamp: i }));
-	writeConfig(agentDir, { enabled: true, autoCompress: true, protectedTail: { steps: 2, tokens: 1 }, compressionWindowTokens: 1, compressionMaxWindowTokens: 5, compressionAttemptsPerModel: 2, ...config });
+	writeConfig(agentDir, { enabled: true, applicationMode: "automatic", forceThresholdPercentage: null, autoCompress: true, protectedTail: { steps: 2, tokens: 1 }, compressionWindowTokens: 1, compressionMaxWindowTokens: 5, compressionAttemptsPerModel: 2, ...config });
 	const view = createPiHostView({ cwd: agentDir, sessionManager: session, getContextUsage: () => undefined, ui: { notify() {} } }, sessionEntryToContextMessages);
 	const runtime = new DynamiteRuntime({ agentDir, version: "0.1.0" });
 	const path = storePathFor({ agentDir, ...view.session() });
