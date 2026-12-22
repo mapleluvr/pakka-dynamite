@@ -6,6 +6,7 @@
  * Pure calculation over an atomic host frame; no filesystem acquisition.
  */
 
+import { cutProjection, restoreCuts, type CutProjection } from "./history-cut.ts";
 import type { RuntimeFrame } from "./ports.ts";
 import {
 	type AccountingEntry,
@@ -58,6 +59,7 @@ export type Snapshot = {
 	entryIdByOrdinal: Map<number, string>;
 	leafId: string | null;
 	state: StoreState;
+	history?: CutProjection;
 	visible: VisibleEntry[];
 	/** Messages used only to align the hook transcript, including Pi-excluded entries. */
 	alignmentEntries: VisibleEntry[];
@@ -156,8 +158,10 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
 	const accounting = accountTokens({ entries: accountingEntries });
 	const tokensByEntry = accounting.tokensByEntry;
 
+	const history = restoreCuts(frame, visible, state.cuts ?? []);
+	for (const id of history?.ids ?? []) boundaryIds.add(id);
 	const protectedIds = computeProtectedTail(
-		visible.map((entry) => ({
+		visible.filter(entry => !history?.ids.has(entry.entryId)).map((entry) => ({
 			entryId: entry.entryId,
 			startsStep: entry.startsStep,
 			tokens: tokensByEntry.get(entry.entryId) ?? 0,
@@ -177,7 +181,8 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
 		state,
 		visible,
 		alignmentEntries,
-		visibleIds: new Set(visible.map((entry) => entry.entryId)),
+		history,
+		visibleIds: new Set(visible.map(entry => entry.entryId).filter(id=>!history?.ids.has(id))),
 		boundaryIds,
 		protectedIds,
 		tokensByEntry,
@@ -187,6 +192,14 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
 		turnByEntry,
 		currentTurn: turn,
 	};
+}
+
+/** A candidate stays local until the host validates the actual encoded payload and commits the delta. */
+export function withHistoryCut(snapshot: Snapshot, additional: readonly string[]): Snapshot {
+	const ids = new Set([...(snapshot.history?.ids ?? []), ...additional]);
+	return {...snapshot, history:cutProjection(snapshot.visible,ids),
+		visibleIds:new Set([...snapshot.visibleIds].filter(id=>!ids.has(id))),
+		boundaryIds:new Set([...snapshot.boundaryIds,...ids])};
 }
 
 /** Blocks a trigger has committed, in current source order. */
@@ -269,6 +282,7 @@ function appliedEntryIds(snapshot: Snapshot): Set<string> {
 
 export function projectionState(snapshot: Snapshot): ProjectionState {
 	return {
+		history: snapshot.history,
 		committedBlocks: projectionBlocks(committedBlocks(snapshot)),
 		reducedBlocks: appliedBlockIds(snapshot),
 		reducedEntries: appliedEntryIds(snapshot),

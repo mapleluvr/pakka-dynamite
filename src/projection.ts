@@ -38,6 +38,7 @@ export type ProjectionBlock = {
 };
 
 export type ProjectionState = {
+	history?: import("./history-cut.ts").CutProjection;
 	/**
 	 * Blocks **committed by a trigger**, in block order. Candidates that no
 	 * trigger has committed yet stay out of the request: substitution happens at
@@ -365,7 +366,7 @@ export function project(input: {
 	boundaryIds: ReadonlySet<string>;
 }): ProjectionOutcome {
 	const { messages, visible, state, protectedIds, boundaryIds } = input;
-	const visibleIds = new Set(visible.map((entry) => entry.entryId));
+	const visibleIds = new Set(visible.map(entry => entry.entryId).filter(id => !state.history?.ids.has(id)));
 	const ordinalByEntry = new Map(
 		visible.map((entry) => [entry.entryId, entry.ordinal]),
 	);
@@ -451,6 +452,7 @@ export function project(input: {
 	const spentCalls = [...new Set(spent.values())];
 	orderedReplacements(visible, [
 		...applied.flatMap(b => replacementRuns(b).map(sourceEntryIds => ({sourceEntryIds}))), ...spentCalls,
+		...(state.history?.runs ?? []),
 	], protectedIds);
 	// A signed reply can bind even an empty thinking block to the original text.
 	// Compute addresses from surviving entries on each projection, never from a
@@ -480,6 +482,14 @@ export function project(input: {
 		const entryId = alignment.perIndex[index];
 		if (!entryId) {
 			out.push(message);
+			continue;
+		}
+
+		if (state.history?.ids.has(entryId)) {
+			omittedEntries.push(entryId);
+			const marker = state.history.runs[0];
+			if (entryId === marker.sourceEntryIds[0] && alignment.perIndex[index-1] !== entryId)
+				out.push({role:"user",content:[{type:"text",text:marker.summary!}],timestamp:message.timestamp});
 			continue;
 		}
 

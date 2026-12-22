@@ -387,6 +387,18 @@ export class DynamiteRuntime {
 		return applied.changed ? this.#afterTrigger(view, config, snapshot, applied.artifactVersion!) : snapshot;
 	}
 
+	/** A full encoding can expose pressure invisible to the material estimator. */
+	async adoptReady(view: HostView, snapshot: Snapshot, force: boolean): Promise<Snapshot> {
+		const config = this.config(view);
+		const applied = await this.#commitTrigger(view,snapshot,force ? "force" : "occupancy",
+			surveyFor(snapshot,committedBlocks(snapshot)),"pressure");
+		return applied.changed ? this.#afterTrigger(view,config,snapshot,applied.artifactVersion!) : snapshot;
+	}
+
+	async previewProjection(snapshot: Snapshot): Promise<ProjectionResult> {
+		return this.#makeProjection(snapshot);
+	}
+
 	async #makeProjection(snapshot: Snapshot): Promise<ProjectionResult> {
 		const rendered = this.#projectOnce(snapshot, snapshot.alignmentEntries.flatMap(e=>e.messages));
 		if (!rendered.aligned) throw Error("Projection is not aligned");
@@ -399,6 +411,7 @@ export class DynamiteRuntime {
 			artifactVersion: snapshot.frame.artifacts.version,
 			entryPatches,
 			...(spentCalls.length ? {spentCalls} : {}),
+			...(snapshot.history && {historyRanges:snapshot.history.runs}),
 			summaryRanges,
 		};
 	}

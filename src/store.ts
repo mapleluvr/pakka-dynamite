@@ -145,6 +145,7 @@ export type PrefixRecord = {
 };
 
 export type StoreRecord =
+	| import("./history-cut.ts").CutRecord
 	| PrefixRecord
 	| PairRecord
 	| HeaderRecord
@@ -154,6 +155,7 @@ export type StoreRecord =
 	| CursorRecord;
 
 export type StoreState = {
+	cuts?: import("./history-cut.ts").CutRecord[];
 	prefix: Map<string, import("./step-feedback.ts").PrefixDecision>;
 	pairRecords: PairRecord[];
 	appliedPairIds: Set<string>;
@@ -513,6 +515,18 @@ export function decodeRecord(value: unknown): StoreRecord | undefined {
 	const raw = fields(value);
 	if (!raw) return undefined;
 	if (raw.type === "pair-edit") return decodePairRecord(raw);
+	if (raw.type === "history-cut") {
+		const str = (x: unknown): x is string => typeof x === "string" && !!x;
+		const positive = (x: unknown): x is number => Number.isSafeInteger(x) && Number(x)>0;
+		if (!str(raw.id) || !str(raw.timestamp) || !str(raw.atHostEntryId) || !str(raw.requestId) ||
+			!str(raw.workId) || !str(raw.proof) || !/^[a-f0-9]{64}$/.test(raw.proof) ||
+			!Array.isArray(raw.sourceEntryIds) || !raw.sourceEntryIds.length || !raw.sourceEntryIds.every(str) ||
+			typeof raw.authorized!=="boolean" || !positive(raw.inputBefore) || !positive(raw.limit) ||
+			!positive(raw.inputAfter) || raw.inputBefore<=raw.limit || raw.inputAfter>raw.limit) return;
+		return {type:"history-cut",id:raw.id,timestamp:raw.timestamp,atHostEntryId:raw.atHostEntryId,
+			requestId:raw.requestId,workId:raw.workId,sourceEntryIds:raw.sourceEntryIds.slice(),proof:raw.proof,
+			inputBefore:raw.inputBefore,inputAfter:raw.inputAfter,limit:raw.limit,authorized:raw.authorized};
+	}
 	if (raw.type === "prefix") {
 		if (!validRecordFields(raw) || !Array.isArray(raw.additions) || !Array.isArray(raw.remove)) return;
 		const additions: PrefixRecord["additions"] = [];
@@ -653,6 +667,10 @@ export function foldRecords(
 		}
 		if (!isOnPath(record, ancestors)) {
 			state.offPath += 1;
+			continue;
+		}
+		if (record.type === "history-cut") {
+			(state.cuts ??= []).push(record);
 			continue;
 		}
 		if (record.type === "prefix") {

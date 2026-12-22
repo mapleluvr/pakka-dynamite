@@ -17,7 +17,9 @@ import { pairProjection, type PairSubmission, type PairReceipt } from "./tool-pa
 import { createContextIndex, createContextReader, type ContextIndex, type ContextSearch, type ContextRead } from "./context-retrieval.ts";
 import { contextDocuments } from "./context-documents.ts";
 import { orderedReplacements } from "./projection.ts";
-import { buildSnapshot, candidates } from "./snapshot.ts";
+import { buildSnapshot, candidates, appliedCommittedBlocks, withHistoryCut, type Snapshot } from "./snapshot.ts";
+import { admit, ceiling, cleanupTrigger, sameRequest, type EncodedRequest } from "./admission.ts";
+import { historyView, readOriginal, type HistoryQuery, type HistorySource, type HistoryView } from "./history-cut.ts";
 import type { CompressionSubmission, CompressionReceipt } from "./context-change.ts";
 import { compressionWork, isCompressionWorkSchema, readCompressionWork } from "./work.ts";
 import { billedPromptTokens, knownWindow, tokenCount } from "./accounting.ts";
@@ -26,7 +28,7 @@ import { verifySummary } from "./compressor.ts";
 import { normalizeConfig, type DynamiteConfig } from "./config.ts";
 import { createStepFeedback, stableHints, type FeedbackOptions } from "./step-feedback.ts";
 import { markedText, type EntryLike, type MessageLike } from "./entries.ts";
-import type { CompressionJob, RuntimeFrame, RuntimePorts } from "./ports.ts";
+import type { CompressionJob, ProjectionResult, RuntimeFrame, RuntimePorts } from "./ports.ts";
 import {
 	DynamiteRuntime,
 	type CompressionTrigger,
@@ -59,6 +61,8 @@ export type DynamiteOptions = {
 	notify?: (message: string, level?: "info" | "warning" | "error") => void;
 };
 export type DynamiteService = {
+	history(): HistoryView;
+	historySource(query:HistoryQuery): HistorySource;
 	prepareCompilation(input:{id:string;tags:string}):Promise<import("./context-compiler.ts").ContextCompilation>;
 	submitCompression(input: CompressionSubmission): Promise<CompressionReceipt>;
 	delegateCompression(input: { id: string; tags: string; instructions: string }): Promise<CompressionReceipt>;
@@ -143,6 +147,7 @@ function toRuntimeFrame(frame: ContextFrame): RuntimeFrame {
 	const contextWindow = knownWindow(frame.model.contextWindow) ? frame.model.contextWindow : undefined;
 	return {
 		basis: frame.basis,
+		sourceScope: JSON.stringify([frame.durableSessionId??frame.sessionId,frame.conversationId??"root"]),
 		lifecycle: {
 			generation: frame.generation,
 			navigation: frame.navigationId,
@@ -489,7 +494,44 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 	}
 	let renderFeedback = createStepFeedback();
 	let feedbackRuntime: DynamiteRuntime | undefined;
-	const removeProjector = binding.installProjector(async (frame, signal): Promise<ProjectionPlan> => {
+	type Apply = Extract<ProjectionPlan,{status:"apply"}>;
+	type Prepared = Apply & {fingerprint?:string; adoption?:{transactionId:string;records:JsonValue[]}};
+	type Preview = (plan:ProjectionPlan)=>Promise<EncodedRequest>;
+	function ranges(result:ProjectionResult, snapshot:Snapshot) {
+		const summaries: SummaryRangeReplacement[] = result.summaryRanges.map((range) => {
+			const host = jobs.get(range.job);
+			if (!host) throw new Error("Engine returned foreign job authority");
+			return {
+				sourceEntryIds: range.sourceEntryIds,
+				summary: range.text ?? null,
+				jobScope: host.scope,
+			};
+		});
+		const replacements = orderedReplacements(snapshot.visible,
+			[...summaries, ...(result.spentCalls ?? []), ...(result.historyRanges ?? [])], snapshot.protectedIds);
+		return replacements;
+	}
+	function render(result:ProjectionResult, snapshot:Snapshot, basisFrame:ContextFrame, hints:ReadonlyMap<string,string>) {
+		const visible = new Map(snapshot.visible.map(entry => [entry.entryId, entry]));
+		for (const patch of result.entryPatches) {
+			const hint = hints.get(patch.entryId);
+			if (!hint) continue;
+			const entry = visible.get(patch.entryId)!;
+			// Keep any signed-reply address attached by the projection.
+			const marker = `[#${entry.ordinal}] `;
+			const base = patch.messages[0];
+			const original = markedText(base);
+			const content = Array.isArray(base.content) ? base.content.map(part=>({...part})) : base.content;
+			const first = Array.isArray(content) && content.find(p=>p.type==="text");
+			if (first && original.startsWith(marker)) first.text = marker + hint + " " + original.slice(marker.length);
+			else if (typeof content === "string" && original.startsWith(marker))
+				patch.messages[0] = {...base, content:marker + hint + " " + original.slice(marker.length)};
+			if (first) patch.messages[0] = {...base,content};
+		}
+		const patches = renderPatches(result, basisFrame);
+		return patches;
+	}
+	const removeProjector = binding.installProjector(async (frame, signal, preview?:Preview): Promise<Prepared | Exclude<ProjectionPlan,Apply>> => {
 		const active = current().runtime;
 		const seen = new Map<unknown, ContextFrame>();
 		let first = true;
@@ -519,18 +561,8 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 			throw new Error("Engine returned a foreign projection basis");
 		if (result.status === "disabled") return { status: "disabled", basis: basisFrame.basis };
 
-		const summaries: SummaryRangeReplacement[] = result.summaryRanges.map((range) => {
-			const host = jobs.get(range.job);
-			if (!host) throw new Error("Engine returned foreign job authority");
-			return {
-				sourceEntryIds: range.sourceEntryIds,
-				summary: range.text ?? null,
-				jobScope: host.scope,
-			};
-		});
 		const snapshot = buildSnapshot({frame:toRuntimeFrame(basisFrame),protectedTail:config.protectedTail});
-		const replacements = orderedReplacements(snapshot.visible,
-			[...summaries, ...(result.spentCalls ?? [])], snapshot.protectedIds);
+		const replacements = ranges(result,snapshot);
 		// Advance the observation once per final plan. Only the next response can supply usage.
 		const hidden = new Set(replacements.flatMap(range => range.sourceEntryIds));
 		for (const target of snapshot.state.applied) if (target.kind === "message") hidden.add(target.entryId);
@@ -565,23 +597,7 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 			]),
 		});
 		const { hints, added } = stableHints(snapshot.visible, proposed, hidden, prefix, result.maxHintChars);
-		const visible = new Map(snapshot.visible.map(entry => [entry.entryId, entry]));
-		for (const patch of result.entryPatches) {
-			const hint = hints.get(patch.entryId);
-			if (!hint) continue;
-			const entry = visible.get(patch.entryId)!;
-			// Keep any signed-reply address attached by the projection.
-			const marker = `[#${entry.ordinal}] `;
-			const base = patch.messages[0];
-			const original = markedText(base);
-			const content = Array.isArray(base.content) ? base.content.map(part=>({...part})) : base.content;
-			const first = Array.isArray(content) && content.find(p=>p.type==="text");
-			if (first && original.startsWith(marker)) first.text = marker + hint + " " + original.slice(marker.length);
-			else if (typeof content === "string" && original.startsWith(marker))
-				patch.messages[0] = {...base, content:marker + hint + " " + original.slice(marker.length)};
-			if (first) patch.messages[0] = {...base,content};
-		}
-		const patches = renderPatches(result, basisFrame);
+		const patches = render(result,snapshot,basisFrame,hints);
 		// This port can attest to the projection, not to delivery. Bind the plan
 		// to the post-append basis only if all source contributions still match.
 		const remove = [...snapshot.state.prefix.keys()].filter(id => !prefix.has(id));
@@ -600,7 +616,58 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 				})) throw new Error("Projection changed while preparing display decisions");
 			basis = fresh.basis;
 		}
-		if (config.autoCompress) {
+		let plan:Prepared = {status:"apply",basis,...patches,replacements};
+		if (preview) {
+			const live = () => {
+				signal?.throwIfAborted();
+				if (disposed || runtime!==active) throw Error("Dynamite projection revoked");
+			};
+			// The post-prefix basis is the only valid basis for a second adoption or a Cut.
+			let current = basis===basisFrame.basis ? snapshot :
+				buildSnapshot({frame:toRuntimeFrame(seen.get(basis)!),protectedTail:config.protectedTail});
+			const encode = async (candidate:Snapshot) => {
+				const next = await active.previewProjection(candidate);
+				live();
+				const source = seen.get(next.basis);
+				if (!source || source.requestId!==frame.requestId || identity(source)!==identity(frame) ||
+					source.model.key!==frame.model.key || source.leafId!==frame.leafId)
+					throw Error("Changed request during admission");
+				const updated:Apply={status:"apply",basis:source.basis,...render(next,candidate,source,hints),
+					replacements:ranges(next,candidate)};
+				const encoded=await preview(updated);
+				live();
+				return {plan:updated,encoded};
+			};
+			let encoded=await preview(plan);
+			live();
+			if (encoded.requestId!==frame.requestId) throw Error("Foreign admission request");
+			const window=basisFrame.model.contextWindow;
+			const trigger=cleanupTrigger(config,window);
+			const limit=ceiling(encoded);
+			if (tokenCount(encoded.inputTokens)) {
+				const force=config.forceThresholdPercentage!==null && knownWindow(window) &&
+					encoded.inputTokens>=window*config.forceThresholdPercentage/100;
+				const over=limit!==null && encoded.inputTokens>limit;
+				if (force || over || (trigger!==undefined && encoded.inputTokens>=trigger)) {
+					const adopted=await active.adoptReady(projectionView,current,force);
+					live();
+					if (adopted!==current) {
+						const checked=await encode(adopted);
+						if (!sameRequest(encoded,checked.encoded)) throw Error("Request changed after adoption");
+						current=adopted;
+						({plan,encoded}=checked);
+					}
+				}
+			}
+			const spans=appliedCommittedBlocks(current).map(b=>b.originalBlockIds);
+			const decision=await admit(current,{plan,encoded},trigger,spans,ids=>encode(withHistoryCut(current,ids)));
+			live();
+			if ("reason" in decision) return {status:"blocked",basis:plan.basis,reason:decision.reason};
+			plan={...decision.plan,
+				...(decision.fingerprint && {fingerprint:decision.fingerprint}),
+				...(decision.cut && {adoption:{transactionId:decision.cut.id,records:[decision.cut]}})};
+		}
+		if (config.autoCompress && !plan.adoption) {
 			// Start only after the request plan is assembled. Source jobs independently
 			// revalidate their fresh frames; ordinary tail growth does not revoke them.
 			queueMicrotask(() => {
@@ -613,12 +680,7 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 				}
 			});
 		}
-		return {
-			status: "apply",
-			basis,
-			...patches,
-			replacements,
-		};
+		return plan;
 	});
 	const unsubscribe = binding.subscribe((event) => {
 		if (disposed) return;
@@ -648,7 +710,16 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 		const count=options.feedback?.countText;
 		return createContextReader(index,data,data.entries,count&&(text=>count(text,{key:modelKey,provider,model})),sourceScope);
 	}
+	function historySnapshot() {
+		const {frame} = current();
+		return buildSnapshot({frame:toRuntimeFrame(frame),protectedTail:config.protectedTail});
+	}
 	const service: DynamiteService = Object.freeze({
+		history: () => historyView(historySnapshot()),
+		historySource(input:HistoryQuery) {
+			const query = structuredClone(input);
+			return readOriginal(historySnapshot(),query);
+		},
 		async prepareCompilation(input: {id:string;tags:string}) { const target=await current().runtime.prepareCompilation(input,view());current();return target; },
 		async editPairs(input:PairSubmission) {
 			const result=await current().runtime.editPairs(input,view()); current(); return result;

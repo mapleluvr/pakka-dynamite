@@ -58,6 +58,7 @@ export {
   createDynamiteTools,
   DEFAULT_STRATEGY_ID,
 } from "./src/pakka-adapter.ts";
+export type { HistoryView, HistoryQuery, HistorySource as HistoryCutPage } from "./src/history-cut.ts";
 export type { DynamiteOptions, DynamiteService } from "./src/pakka-adapter.ts";
 export { DynamiteRuntime } from "./src/runtime.ts";
 export type {

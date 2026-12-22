@@ -17,6 +17,8 @@ export type RuntimeFrame = {
 	lifecycle: RuntimeLifecycle;
 	session: SessionIdentityInput;
 	leafId: string | null;
+	/** Durable Session + Conversation, independent of the current strategy lease. */
+	sourceScope?: string;
 	fileEntries: readonly EntryLike[];
 	/** Raw content only establishes numbering; effective content drives compression. */
 	rawMessages: readonly { entryId: string; messages: readonly MessageLike[] }[];
@@ -142,6 +144,7 @@ export type ProjectionResult = {
 	residentTokens?: number;
 	/** A missing text deletes a reduced range without resurrecting its sources. */
 	summaryRanges: SummaryRange[];
+	historyRanges?: import("./history-cut.ts").CutProjection["runs"];
 	/** Atomic spent interactions override their ordinary native fallback patches. */
 	spentCalls?: import("./step-feedback.ts").SpentCallRange[];
 };
