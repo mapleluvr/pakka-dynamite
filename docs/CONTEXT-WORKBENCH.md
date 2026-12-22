@@ -138,6 +138,8 @@ console.log(await service.changes());
 
 Force 使用本轮投影文本估计与最近实际输入用量的保守开销；缺少窗口信息时明确拒绝。它不代表 provider 精确 tokenization，也不会临时制造无预算的模型调用。保护区和原生 call/result 完整性继续生效。
 
+当工具成功后下一步受阻，先回读原结果、检查已采用的摘要与配置。在直连 Client 本次提交的回执中，`generation.status: "blocked"` 可附 `dynamite:capacity-unknown`（缺少可用窗口）或 `dynamite:capacity-exceeded`（预计仍达 Force 线）。已采用的摘要可以与本次拒绝同时成立。只看到通用 blocked 时，需要从原操作核对原因与发送状态；不要再次提交原输入或重做工具。
+
 ## 检索与存储
 
 `service.search({query, mode, limit, maxChars, tokenLimit, cursor, includeResident, kinds, role})` 返回命中附近片段、固定版本、来源关系和 UTF-16 回读坐标。`sourceGroups` 按来源关联本页命中；同源产物不作独立事实计数。`service.expand({id, version, offset, limit, tokenLimit})` 返回有界正文与 nextOffset。Agent 的 `ctx_search` 公开 `query`、`mode`、`limit`、`maxChars`、`tokenLimit`、`cursor` 和 `includeResident`；`kinds`、`role` 是服务端过滤参数。对 P1–P4 命中，展开 hit 本身会读到派生文字。要核对它的依据，从 `hit.sourceRefs` 选择原文引用，仅将其 `id`、`version` 传入 `ctx_expand`，用原文自己的坐标继续阅读。版本或索引视图变化使旧游标失效时，以原查询重新定位。

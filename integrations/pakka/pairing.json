@@ -15,7 +15,7 @@
     "sourceBase": "257a8da2569a7b334ce3c38c0701e9091d4085be",
     "sourceRecord": "docs/verification/context-workbench-2026-12-08.md"
   },
-  "installedTests": 83,
+  "installedTests": 86,
   "requiredSuites": [
     "durable.test.mjs",
     "durable-artifacts.test.mjs",
@@ -31,6 +31,7 @@
     "pakka-review.test.mjs",
     "pakka-context.test.mjs",
     "pakka-projection-safety.test.mjs",
+    "pakka-force-continuation.test.mjs",
     "pakka-signed-prose.test.mjs"
   ]
 }

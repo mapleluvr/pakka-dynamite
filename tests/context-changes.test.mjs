@@ -282,8 +282,32 @@ test("a stage checks all evidence and every exact subrange before writing a curs
   assert.equal((await f.runtime.changes(f.view))[0].state,"conflict");
 });
 
+test("Force cannot relabel a storage failure, revocation, or changed post-write version as capacity", async () => {
+  for (const mode of ["storage","revoked","version"]) {
+    const f = fixture({applicationMode:"agent",forceThresholdPercentage:90});
+    f.seed(1,4,1);
+    f.frame.requestTokens = 50000;
+    const append = f.options.ports.append;
+    let writes = 0;
+    f.options.ports.append = input => {
+      ++writes;
+      if (mode === "storage") return {status:"unknown",error:"unconfirmed"};
+      const receipt = append(input);
+      if (mode === "version") f.frame.artifacts.version += "-foreign";
+      return receipt;
+    };
+    if (mode === "revoked") f.options.ports.createJob = () => { throw Error("revoked"); };
+    await assert.rejects(f.runtime.preflight(f.view), mode === "revoked" ? /revoked/ : mode === "version" ? /version mismatch/ : /unconfirmed/);
+    assert.equal(writes, mode === "revoked" ? 0 : 1);
+  }
+});
+
 test("Force refuses a missing model window instead of silently disabling the configured guard", async () => {
   const f=fixture({forceThresholdPercentage:90});delete f.frame.usage.contextWindow;
+  const result = await f.runtime.preflight(f.view);
+  assert.equal(result.status,"blocked");
+  assert.equal(result.reason,"dynamite:capacity-unknown");
+  assert.equal(result.basis,f.frame.basis);
   await assert.rejects(f.runtime.projection(f.view), /Force-Compact.*window/);
 });
 

@@ -41,7 +41,11 @@ The host owns allowlists and total budgets. No credentials, endpoints or registr
 An `EntryPatch` is `{ entryId, messages }`. The integrator diffs messages against the SAME host frame by index and emits content-only host patches for changed content. Preserve native IDs/names/arguments and non-text content; do not replace system/loadout or excluded entries. A `SummaryRange` is `{ sourceEntryIds, text?, scope, job }`. `text` includes the strategy's Compaction marker. Missing `text` is explicit range omission and must not restore raw sources.
 
 ```ts
-const result = await runtime.projection(view);
+const result = await runtime.preflight(view);
+if (result.status === "blocked") {
+	// Validate the exact request, owner, current basis and version before returning.
+	return { status: "blocked", basis: result.basis, reason: result.reason };
+}
 const summaries = result.summaryRanges.map(range => ({
 	sourceEntryIds: range.sourceEntryIds,
 	summary: range.text ?? null,
@@ -57,7 +61,9 @@ const hostPlan = {
 
 Use the current frame's visible source order across summary and interaction ranges. Reject gaps within a range, overlapping replacements, boundaries and partial native groups. A single stage can carry several ranges with live user turns between them. Keep full evidence authorization and obtain exact authorization-only jobs for those ranges. Only the first carries text. The engine includes eligible completed `ctx_compress` interactions in `spentCalls` after adoption to omit duplicate replacement text. Live call/result pairs and the stored original are preserved. Direct submissions need no inference attempt; the adapter still checks authority for applying the range. Keep an identity map/closure from the engine's `CompressionJob` wrapper to the actual host job, preserving `jobScope` identity. The engine also exposes exact `scope` metadata for validation/audit; it is data, not a capability. Host validation remains authoritative for ID/order, boundaries, native tool protocol, owner lease and basis/job revalidation after every await. Do not implement a second permission kernel in the adapter.
 
-`onContext()` is an async message-level compatibility surface used by the migrated behavioral checklist. It checks source provenance and job authority but returns no host projection basis. Use `projection()` for governed installation, never directly install `onContext()` into a Pi slot.
+`onContext()` is an async message-level compatibility surface used by the migrated behavioral checklist. It checks source provenance and job authority but returns no host projection basis. Use `preflight()` for governed installation. `projection()` retains its exception-based contract for capacity refusal.
+
+When Force is enabled, only a missing or invalid context window (`dynamite:capacity-unknown`) or an estimate still at or above the configured threshold (`dynamite:capacity-exceeded`) returns a blocked plan. The latter can follow a committed application. Preserve the **last checked** frame basis and artifact version for the same request. Do not reuse its initial basis after an append. Propagate authority, cancellation, protocol, storage and version failures separately. A blocked plan grants no execution or retry authority.
 
 ## Host DTO Mapping
 

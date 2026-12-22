@@ -508,10 +508,14 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 			},
 			notify: options.notify,
 		};
-		const result = await active.projection(projectionView);
+		const result = await active.preflight(projectionView);
 		signal?.throwIfAborted();
 		const basisFrame = seen.get(result.basis);
-		if (!basisFrame) throw new Error("Engine returned a foreign projection basis");
+		if (!basisFrame || basisFrame.requestId !== frame.requestId || basisFrame.leafId !== frame.leafId ||
+			basisFrame.model.key !== frame.model.key || identity(basisFrame) !== identity(frame) ||
+			String(basisFrame.artifacts.version) !== result.artifactVersion || disposed || runtime !== active)
+			throw new Error("Engine returned a foreign projection basis");
+		if (result.status === "blocked") return { status:"blocked", basis:basisFrame.basis, reason:result.reason };
 		if (result.status === "disabled") return { status: "disabled", basis: basisFrame.basis };
 
 		const summaries: SummaryRangeReplacement[] = result.summaryRanges.map((range) => {
