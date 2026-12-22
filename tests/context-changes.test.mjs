@@ -156,6 +156,23 @@ test("direct replacement is queued, idempotent, persists without invented infere
   );
 });
 
+test("partial rewrite reports only restored sources, never user turns that were already visible", async () => {
+  const f = fixture({ applicationMode: "agent" });
+  await f.runtime.submitCompression({id:"first",tags:"#2-6",replacementText:"first"},f.view);
+  await f.runtime.flush(f.view);
+  const before = await f.runtime.projection(f.view);
+  const receipt = await f.runtime.submitCompression({id:"last",tags:"#6",replacementText:"last"},f.view);
+  await f.runtime.flush(f.view);
+  const after = await f.runtime.projection(f.view);
+  const visible = new Set(before.entryPatches.map(p=>p.entryId));
+  const restored = after.entryPatches.map(p=>p.entryId).filter(id=>!visible.has(id));
+  assert.deepEqual(restored, ["e2","e4"]);
+  assert.deepEqual(receipt.residualEntryIds, restored);
+  assert.deepEqual((await new DynamiteRuntime(f.options).changes(f.view)).find(r=>r.id==="last"), {
+    ...receipt, state:"applied",
+  });
+});
+
 test("partial overlap across two applied blocks restores only residual raw sources and never revives retired candidates", async () => {
   const f = fixture();
   f.seed(1, 6, 1);

@@ -23,7 +23,7 @@ description: Use Dynamite context tools to resume work, recover original evidenc
 - 脚本用完但还要插件给出的 ID 时，按结果编号提交 `ctx_compress({"id":"trim-7","edits":[{"resultTag":25,"mode":"replace","changes":[{"key":"/result","keep":true}]}]})`。这会保留整段可见结果，省略参数中的 String。仅替换大字段时用 `patch` 和 `{"key":"/call/source","value":"已保存的脚本"}`。同一 Pair 的改动写在一起，各 Pair 分别核对回执。原字段用 `ctx_expand({"tag":25,"key":"/call/source","tokenLimit":512})` 读；用返回的 `id`、`version` 和 `nextOffset` 续读。把编辑后的历史当作资料，核实原执行细节时查回原文。
 - 长材料仍有部分必要内容时，用 `ctx_compress` 的 `id`、`tags`、`replacementText` 提交简洁替代。写清必要事实、精确标识、约束的成立条件及来源。目标必须连续，并保留完整 tool call/result 关系。选择包含工作的范围，跨越的用户原话按原位置保留，见回执 `preservedUserIds`。签名答复可能沿用原文中的旧编号，按后续工具结果给出的地址定位。
 - 若已配置 Compresser，只对显式选取的原消息范围（如 `#12-19`）使用 `instructions` 委托。整理 `Compaction:N` 时自行改写或移出。`instructions` 和 `replacementText` 二选一。委托会消耗受宿主约束的模型预算。不要因返回未知就换新 `id` 重放任务；按原操作身份核对并通过宿主恢复入口处理。
-- 压缩可以跨多个 Compaction Blocks。部分替代综合摘要时，未选中的残余来源恢复为原文，回执的 `residualEntryIds` 会列出它们；据此再次判断占用与必要性。
+- 压缩可以跨多个 Compaction Blocks。部分替代综合摘要时，回执的 `residualEntryIds` 会列出本次退出旧摘要、且没有被新摘要选中的来源，一直保留的用户原话不重复计入；据此再次判断占用与必要性。
 - 工具接受表示已排队。以 `ctx_compress({"id":"原操作身份"})` 核对 `queued`、`applied`、`conflict` 或 `superseded`。`not-found` 表示当前没有可见回执，不足以证明上次委托没有执行。普通触发或操作者显式应用队列后，适用的变更才生效；保护区可能使变更等待。
 - 直接提交的摘要参数在完整工具交互离开保护区且替代已生效后才收短。当前仍可看到重复文本时，不据此重复提交。
 

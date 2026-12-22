@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { once } from "node:events";
+import { listenHttp } from "./helpers/listen-http.mjs";
 import { test } from "node:test";
 // Use the exact provider implementation resolved by this Host (including a nested install).
 const hostEntry = import.meta.resolve("@pakka/agent");
@@ -44,8 +44,7 @@ test("preserve signed prose on Anthropic HTTP; attach addresses to a later recei
     f.requests.push(JSON.parse(body));
     reply(response, f.requests.length);
   });
-  server.listen(0, "127.0.0.1");
-  await once(server,"listening");
+  await listenHttp(server);
   let effects = 0;
   const models = createModels();
   const api = "anthropic-messages";

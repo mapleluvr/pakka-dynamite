@@ -106,10 +106,10 @@ export function resolveCompression(
   const inherited = new Set<string>();
   for (const prior of appliedCommittedBlocks(snapshot)) {
     if (prior.originalBlockIds.some((id) => selected.has(id))) {
-      for (const id of coveredEntryIds([prior])) inherited.add(id);
-      prior.originalBlockIds
-        .filter((id) => !selected.has(id))
-        .forEach((id) => residual.add(id));
+      for (const id of coveredEntryIds([prior])) {
+        if (selected.has(id)) inherited.add(id);
+        else residual.add(id);
+      }
     }
   }
   // Bind user contributions as evidence without replacing them. Rewriting an
