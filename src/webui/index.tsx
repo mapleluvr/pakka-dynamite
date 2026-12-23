@@ -34,6 +34,7 @@ import {
   SearchTab,
 } from "./DynamiteTabs.tsx";
 import { Glyph, SourceDrawer } from "./SourceDrawer.tsx";
+import { useResidentMove } from "./useResidentMove.ts";
 
 type Props = UiViewProps<ExtensionServiceBinding>;
 type WorkbenchTab = "overview" | "search" | "artifacts" | "book" | "policy" | "work";
@@ -117,6 +118,7 @@ export function DynamiteResident({ ui, bindings }: Props) {
     };
   }, [visible, rpc]);
 
+  const placement = useResidentMove(() => void togglePane());
   if (!visible || (summary && !summary.available)) return null;
 
   const occ = summary?.occupancy?.percent ?? null;
@@ -157,14 +159,19 @@ export function DynamiteResident({ ui, bindings }: Props) {
   }
 
   return (
-    <div className="dyn-root dyn-resident-anchor" data-pane-open={paneOpen ? "true" : "false"}>
+    <div
+      className="dyn-root dyn-resident-anchor"
+      data-pane-open={paneOpen}
+      data-moved={!!placement.style}
+      style={placement.style}
+    >
       <button
         type="button"
         className="dyn-resident-pill"
         data-tone={tone}
         aria-expanded={paneOpen}
         aria-label={`${paneOpen ? "收起" : "打开"} Dynamite 上下文检查器（${label}）`}
-        onClick={() => void togglePane()}
+        {...placement.button}
       >
         {summary?.compression === "in flight" ? (
           <span className="dyn-dot-spin" aria-hidden="true" />

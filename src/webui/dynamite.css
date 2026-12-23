@@ -229,13 +229,22 @@
 /* Ambient resident capsule anchored inside `.plugin-surface-root` */
 .dyn-resident-anchor {
   position: fixed;
-  right: 18px;
-  bottom: calc(18px + var(--workspace-bottom-height, 0px));
+  --dyn-panel-space: 0px;
+  right: calc(var(--dyn-panel-space) + 18px);
+  bottom: calc(96px + var(--workspace-bottom-height, 0px));
   z-index: 1;
-  transition: right 160ms ease;
+  max-width: calc(100vw - 16px);
 }
 .dyn-resident-anchor[data-pane-open="true"] {
-  right: calc(min(396px, 42vw) + 18px);
+  --dyn-panel-space: min(396px, 42vw);
+}
+/* Percentages here include the capsule's current size, even as the label changes. */
+.dyn-resident-anchor[data-moved="true"] {
+  inset: 0 auto auto 0;
+  transform: translate(
+    clamp(8px, var(--dyn-x), 100vw - 100% - var(--dyn-panel-space) - 8px),
+    clamp(8px, var(--dyn-y), 100dvh - 100% - var(--workspace-bottom-height, 0px) - 8px)
+  );
 }
 .dyn-resident-pill {
   display: inline-flex;
@@ -250,8 +259,13 @@
   font: inherit;
   font-size: 12.5px;
   font-weight: 580;
-  cursor: pointer;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
   box-shadow: 0 3px 12px color-mix(in srgb, var(--dyn-text) 12%, transparent);
+}
+.dyn-resident-pill:active {
+  cursor: grabbing;
 }
 .dyn-resident-pill:hover {
   border-color: var(--dyn-line-strong);

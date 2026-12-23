@@ -62,7 +62,7 @@ export const manifest: ExtensionManifest = {
     publisher: "Pakka",
     source: "@pakka/dynamite",
     interaction:
-      "在对话内通过常驻状态胶囊或 ⋯ 菜单打开非模态「上下文检查器」（可展开至完整工作台并预选当前对话），或从左侧工作台栏进入「Dynamite 上下文工作台」选择任意已授权对话；也可输入 /dynamite 打开设置。",
+      "点击对话中的 Dynamite 胶囊或从 ⋯ 菜单打开「上下文检查器」，可在完整工作台中继续查看当前对话。拖动胶囊即可移动，聚焦后用方向键微调、Home 归位。也可从左侧工作台选择其他已授权对话，或输入 /dynamite 打开设置。",
     capabilities:
       "默认采用 only-force-push 模式（Force-Compact 默认 90%），普通触发仅应用 Agent 主动提交的 ctx_compress / ctx_reduce；可按 Conversation 切换回 automatic（切换后关闭新的 ctx_compress 提交）。所有检查、检索、回读与 History Book 浏览均为零模型调用；Book 与原文来源独立鉴权。",
   },
