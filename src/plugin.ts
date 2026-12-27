@@ -40,7 +40,7 @@ import {
   type DynamiteWorkbenchClient,
   type Interruption,
 } from "./workbench.ts";
-import type { DynamiteConfig } from "./config.ts";
+import { normalizeConfig, type DynamiteConfig } from "./config.ts";
 import { sameTarget } from "./webui/contract.ts";
 import type { ContextIndex } from "./context-retrieval.ts";
 import {
@@ -182,6 +182,8 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
       {
         target: ConversationRef;
         service: DynamiteService;
+        initialConfig: DynamiteConfig;
+        needsRecovery: () => boolean;
         interruption: () => Interruption | null;
         historian?: Historian;
         sidekick?: DynamiteSidekickBinding;
@@ -213,6 +215,8 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
         check();
         return {
           service: row.service,
+          initialConfig: row.initialConfig,
+          needsRecovery: row.needsRecovery,
           interruption: row.interruption,
           historian: row.historian,
           sidekick: row.sidekick,
@@ -353,19 +357,29 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
       if (row) row.historian = historian;
     };
     try {
-      service = createDynamite(owner.bindStrategy(DEFAULT_STRATEGY_ID), {
+      const binding = owner.bindStrategy(DEFAULT_STRATEGY_ID);
+      const initialConfig = saved.version ? saved.config : normalizeConfig({
+        autoCompress: false,
+        compressionFormat: "tool",
+        compressionFallbackToSessionModel: false,
+        ...options.defaults,
+      }).config;
+      service = createDynamite(binding, {
         index: options.contextIndex?.(target),
         feedback: options.feedback,
-        config: saved.version
-          ? saved.config
-          : {
-              autoCompress: false,
-              compressionFormat: "tool",
-              compressionFallbackToSessionModel: false,
-              ...options.defaults,
-            },
+        config: initialConfig,
         compressionSession: options.compressionSession,
       });
+      // An open sealed result can block ordinary frames. Use the original work
+      // port before starting Historian; reads and previews never trigger this.
+      let incomplete = false;
+      try {
+        await service.recover({ automatic: true });
+      } catch {
+        // Leave the binding available for explicit reconciliation and inspection.
+        incomplete = true;
+      }
+      check();
       const sidekick = createDynamiteSidekick({
         records: runtime.records({ namespace: "dynamite.sidekicks" }),
         key: JSON.stringify([target.sessionId, target.conversationId]),
@@ -379,6 +393,12 @@ export function createDynamitePlugin(options: DynamitePluginOptions = {}) {
       state.services.set(target.conversationId, {
         target,
         service,
+        initialConfig,
+        needsRecovery() {
+          if (!incomplete) return false;
+          check();
+          return binding.pendingWork().length > 0;
+        },
         sidekick: {
           settled: sidekick,
           hasMaterialState: typeof options.materialState === "function",

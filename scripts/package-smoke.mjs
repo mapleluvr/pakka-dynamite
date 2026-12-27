@@ -92,6 +92,21 @@ run("declarations", [join(consumer, "node_modules/typescript/bin/tsc"), "--noEmi
 run("engine-example", ["engine.mjs"], consumer);
 writeFileSync(join(consumer, "import-check.mjs"), 'import assert from "node:assert/strict"; import { createDynamite } from "@pakka/dynamite"; assert.equal(typeof createDynamite, "function"); await assert.rejects(import("@pakka/dynamite/src/pakka-adapter.js"), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" }); await assert.rejects(import("@pakka/agent/dist/pi-adapter.js"), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" });\n');
 run("import-check", ["import-check.mjs"], consumer);
+writeFileSync(join(consumer, "core-check.mjs"), `
+import assert from "node:assert/strict";
+import * as core from "@pakka/dynamite/core";
+for (const [entry, fn] of [["step-feedback","planReduction"], ["application-policy","materialMeter"],
+  ["tool-pairs","pairProjection"], ["context-retrieval","createContextReader"]]) {
+  const prior = await import("@pakka/dynamite/" + entry);
+  assert.equal(typeof core[fn], "function");
+  assert.equal(prior[fn], core[fn]);
+}
+assert.equal(typeof core.selectCompressionWindows, "function");
+assert.equal(typeof core.planPhase, "function");
+assert.equal(typeof core.projectionPrefix, "function");
+await assert.rejects(import("@pakka/dynamite/src/core/phase.js"), {code:"ERR_PACKAGE_PATH_NOT_EXPORTED"});
+`);
+run("core-check", ["core-check.mjs"], consumer);
 const integrationOutput = run("integration-tests", ["--experimental-strip-types", "--experimental-import-meta-resolve", "--test", "--test-reporter=tap", "--test-concurrency=1", "--test-timeout=20000", ...integrationTests.map(name => "tests/" + name)], consumer);
 function counts(output) {
  const result = Object.fromEntries(["tests", "pass", "fail", "skipped", "cancelled","todo"].map(key => { const match = output.match(new RegExp("^# " + key + " (\\d+)$", "m")); assert.ok(match, "Missing test count: " + key); return [key, Number(match[1])]; }));

@@ -299,7 +299,7 @@ test("HTTP: per-result weight, delayed growth and one low-cost reduce go only in
     assert.equal(route?.model, "main-local");
     assert.deepEqual(Object.keys(route).sort(), ["key", "model", "provider"]);
     const [, b, c, d] = f.requests.map(wireText);
-    assert.match(b, /\[#3\] \[text ~9000 tok\]/);
+    assert.match(b, /\[#3\] \[call #2\] \[text ~9000 tok\]/);
     assert.doesNotMatch(b, /review #3/);
     assert.doesNotMatch(b, /step #/);
     assert.match(c, /step #2 \+9200 tok; output 200; results #3 ~9000/);

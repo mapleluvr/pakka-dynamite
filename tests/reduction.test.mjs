@@ -86,8 +86,7 @@ test('native reduce drops stale thought signatures and preserves call identity a
   const before = structuredClone(source);
   const reduced = blankVisibleText(source, '[reduced]');
   const call = reduced.content.find((part) => part.type === 'toolCall');
-  assert.equal(reduced.content.length, 2);
-  assert.deepEqual(reduced.content[0], { type: 'text', text: '[reduced]' });
+  assert.deepEqual(reduced.content, [call]);
   assert.equal(call.id, 'call-1');
   assert.equal(call.name, 'write');
   assert.equal(call.namespace, 'workspace');
@@ -105,6 +104,6 @@ test('non-native arguments fail open without throwing or manufacturing a JSON pr
   for (const args of ['{"bad":', undefined, cyclic, { value: 1n }]) {
     const part = { type: 'toolCall', id: 'call-1', name: 'legacy', arguments: args };
     const reduced = blankVisibleText({ role: 'assistant', content: [part] }, '[reduced]');
-    assert.equal(reduced.content[1].arguments, args);
+    assert.equal(reduced.content[0].arguments, args);
   }
 });

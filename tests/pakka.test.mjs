@@ -58,7 +58,7 @@ test("default service manual reduce and flush affects next payload but not raw h
 		await next(host, user, "AFTER-FLUSH");
 		assert.match(wireText(f.requests.at(-1)), /\[#1 omitted\]/);
 		assert.doesNotMatch(wireText(f.requests.at(-1)), /SOURCE-1/);
-		assert.match(wireText(f.requests.at(-1)), /\[#3\] SOURCE-2/);
+		assert.match(wireText(f.requests.at(-1)), /\[#3\] \[prev assistant: #2\] SOURCE-2/);
 		assert.match(wireText(f.requests.at(-1)), /LEADING-SYSTEM/);
 		assert.equal((await raw(host)).startsWith(before), true);
 		assert.doesNotMatch(await raw(host), /"type":"context_edit"|"type":"compaction"|omitted/);
@@ -80,9 +80,14 @@ test("request trigger re-reads its own artifact version and keeps protected tail
 		await service.reduce("#1,#8");
 		await next(host, user, "TRIGGER");
 		assert.match(wireText(f.requests.at(-1)), /\[#1 omitted\]/);
-		assert.match(wireText(f.requests.at(-1)), /\[#8\] MAIN-ANSWER/);
+		assert.doesNotMatch(wireText(f.requests.at(-1)), /\[#\d+\] MAIN-ANSWER/);
+		assert.match(wireText(f.requests.at(-1)), /\[#9\] \[prev assistant: #8\] TRIGGER/);
 		assert.equal((await service.status()).queue.count, 1);
-		assert.equal(binding.readFrame().artifacts.version, 2);
+		const { artifacts } = binding.readFrame();
+		// Queue, apply, then bind the addresses of the four retained replies.
+		assert.equal(artifacts.version, 3);
+		assert.equal(artifacts.records.at(-1).type, "prefix");
+		assert.equal(artifacts.records.at(-1).addresses.length, 4);
 	} finally {
 		service?.dispose();
 		await f.close();
@@ -379,6 +384,8 @@ test("reopen and reload rebuild fresh scopes and retain record and raw identitie
 		await next(host, user, "REOPENED");
 		await host.reload();
 		await next(host, user, "RELOADED");
+		assert.doesNotMatch(wireText(f.requests.at(-1)), /\[#\d+\] MAIN-ANSWER/);
+		assert.match(wireText(f.requests.at(-1)), /\[prev assistant: #\d+\] RELOADED/);
 		assert.match(wireText(f.requests.at(-1)), /Compaction:1/);
 		assert.equal(summaryRequests(f).length, 1);
 	} finally {

@@ -3,6 +3,60 @@ import { test } from "node:test";
 import { decodeValue } from "@pakka/protocol/extensions";
 import { actions, createDynamitePlugin, createDynamiteWorkbench, manifest } from "../webui.ts";
 import { DEFAULT_CONFIG } from "../src/config.ts";
+import { createDynamite } from "../index.ts";
+import { fixture as durableHost, smallConfig, turns, SUMMARY } from "./helpers/pakka-fixture.mjs";
+
+for (const changed of [false,true]) test("plugin reopens sealed automatic work before ordinary frames are available; changed config="+changed, async () => {
+  const f = await durableHost("bootstrap-sealed", p=>({text:p.model.endsWith("-summary")?SUMMARY:"MAIN"}));
+  const defaults = { ...smallConfig, autoCompress:true, compressionFormat:"text" };
+  let release;
+  try {
+    let host=await f.start();
+    await turns(host);
+    const owner=host.connect("dynamite",["real_context.write","context_artifacts.write","model.infer"]);
+    const id = "default-context-strategy";
+    owner.activateStrategy({id,hooks:["real_context.write","context_artifacts.write"]});
+    const binding=owner.bindStrategy(id);
+    const old=createDynamite({...binding,artifacts:{...binding.artifacts,append(){throw Error("stop before adoption");}}},{config:defaults});
+    await old.compress();
+    assert.equal(binding.pendingWork()[0]?.hasSealedResult,true);
+    const file=host.view().sessionFile, count=f.requests.length;
+    old.dispose();
+    await host.dispose();
+
+    host=await f.start({reopenSessionFile:file});
+    const {sessionId,conversationId}=host.view();
+    const ref={...target,sessionId,conversationId};
+    const runtime={
+      records:()=>({get:async()=>({version:0,data:null})}),
+      view:()=>({conversations:[ref]}), catalog:()=>({}), prepareExecution:async()=>{},modelChoices:async()=>[],
+    };
+    let restored;
+    const observed={...host,connect(...args){
+      const owner=host.connect(...args);
+      return {...owner,bindStrategy(...params){return restored=owner.bindStrategy(...params);}};
+    }};
+    const plugin=createDynamitePlugin({defaults:changed?{...defaults,compressionWindowTokens:5}:defaults});
+    release=await plugin.setupConversation({runtime,target:ref,host:observed});
+    if (changed) {
+      assert.equal(restored.pendingWork().length,1);
+      const service=plugin.service({
+        runtime,
+        people:{current:()=>({id:"owner"}),resourceId:()=>"ref",check(){}},
+        workspace:{bind:()=>({inputHistory:async()=>({items:[]})})},
+      });
+      const page=await actions.view({service:()=>service.bind({},ref,()=>{})},{});
+      assert.equal(page.config.compressionWindowTokens,5);
+      assert.equal(page.status,null);
+      assert.match(page.error,/原压缩工作/);
+      assert.equal(f.requests.length,count);
+      return;
+    }
+    assert.equal(restored.pendingWork().length,0);
+    assert.equal(restored.readFrame().artifacts.records.filter(r=>r.type==="block").length,1);
+    assert.equal(f.requests.length,count);
+  } finally {await release?.();await f.close();}
+});
 import { fixture, install } from "./helpers/durable-fixture.mjs";
 
 import { bindExtensionService } from "@pakka/client/extensions";

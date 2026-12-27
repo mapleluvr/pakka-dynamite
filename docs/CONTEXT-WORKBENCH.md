@@ -1,6 +1,10 @@
 # 上下文工作台使用
 
+编号由 Dynamite 提供。例：`[#7] [prev assistant: #6] 继续` 表示可用 `ctx_expand({"tag":6})` 回读上次答复。工具结果上的 `[call #6/2]` 指向 #6 的第二个调用。按需使用这些地址，答复中无需仿写头尾标记。引用原文中的编号时保留原样。
+
 `createDynamiteTools(resolve)` 提供 `ctx_reduce`、`ctx_search`、`ctx_expand`、`ctx_compress`。`createDynamiteTool` 保持兼容，只提供 reduce。直接 Host 在 bootstrap 时安装工具，resolve 返回该 Conversation 的服务；Pocket 宿主可从 `@pakka/dynamite/webui` 调用 `assembleProduct(product, options)`，将返回值交给 `startPocket`。需要已配置的 `runtime.models`；Agent facet 默认作用于 `default` profile，可通过 `options.profiles` 指定。工具必须使用宿主发出的原 invocation。
+
+接续长任务时先用 `ctx_expand({"view":"resume"})` 查看新近用户输入、回执与现行摘要样本。单独核对 `users`、`receipts`、`failures`、`phases` 时，可将 `nextBefore` 传入下一页的 `before`，每类 `limit` 为 1–16。样本默认使用 2048 token 的整页预算。只把回执当作历史证据；外部结果需用原工作身份核实。已知编号或版本时独立调用原文读取。
 
 ## Conversation 设置
 
@@ -87,7 +91,7 @@ console.log(await service.changes());
 {"id":"keep-boundary","tags":"Compaction:2","replacementText":"重开 Session 时沿用原身份；写入结果未知时先核对原回执。"}
 ```
 
-整块替代生效后，以回执的 `blockId` 定位新块，可以继续改写。也可用 `Compaction:2-3` 合并两块；区间按块编号展开，先核对实际覆盖的来源连续。移出新块后，旧摘要和原文仍可用 `ctx_search` 定位、用 `ctx_expand` 按版本回读。仅为核对一项依据时，直接回读那一页即可。
+整块替代生效后，以回执的 `blockId` 定位新块，可以继续改写。也可用 `Compaction:2-3` 合并两块；区间按块编号展开，先核对实际覆盖的来源。用户纠偏、仍在使用的协作输入会分别保留，成功的纯管理组与已确认折叠的旧工具可跨过。若出现断口，按编号回读业务内容，再选择补齐或分段。遇到宿主摘要边界请分别整理。移出新块后，旧摘要和原文仍可用 `ctx_search` 定位、用 `ctx_expand` 按版本回读。仅为核对一项依据时，直接回读那一页即可。
 
 整理 P1 时由主 Agent 自写 `replacementText` 或使用 `ctx_reduce`。同时提交 `Compaction:N` 与 `instructions` 会在启动辅助任务前被拒绝。需要委托处理原文时，显式选择原消息编号。
 

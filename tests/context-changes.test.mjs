@@ -86,6 +86,121 @@ function fixture(config = {}) {
   };
 }
 
+test("merging summaries preserves correction and collaboration through reopen without restoring old work", async () => {
+  const f = fixture({ applicationMode:"automatic" });
+  Object.assign(f.frame.fileEntries[3].message,{role:"custom",customType:"intercom_message",content:"external contribution"});
+  f.seed(1, 2, 1);
+  f.seed(6, 8, 2);
+  await f.runtime.flush(f.view);
+  f.options.config.applicationMode = "only-force-push";
+  const receipt = await f.runtime.submitCompression({
+    id:"merge", tags:"Compaction:1-2", replacementText:"combined",
+  }, f.view);
+  assert.deepEqual(receipt.preservedUserIds, ["e3","e5"]);
+  assert.deepEqual(receipt.preservedCustomIds, ["e4"]);
+  await f.runtime.flush(f.view);
+  const reopened = new DynamiteRuntime(f.options);
+  const ranges = (await reopened.projection(f.view)).summaryRanges;
+  assert.deepEqual(ranges.map(r=>r.sourceEntryIds), [["e1","e2"],["e6","e7","e8"]]);
+  const again = await reopened.submitCompression({
+    id:"again",tags:"Compaction:3",replacementText:"twice",
+  },f.view);
+  assert.deepEqual(again.preservedCustomIds, ["e4"]);
+  const saved = f.frame.artifacts.records.find(r=>r.id==="merge" && r.type==="block");
+  assert(saved);
+  const forged = structuredClone(saved);
+  forged.change.preservedCustomIds = ["e6"];
+  assert.throws(()=>decodeRecords([forged]));
+  assert.equal(f.calls, 0);
+});
+
+test("preserved corrections are not owned or retired by the enclosing phase", async () => {
+  const f = fixture({ applicationMode:"automatic" });
+  Object.assign(f.frame.fileEntries[3].message,{role:"custom",customType:"intercom_message"});
+  f.seed(1,2,1); f.seed(6,8,2);
+  await f.runtime.flush(f.view);
+  f.options.config.applicationMode = "only-force-push";
+  const submit = (id,tags)=>f.runtime.submitCompression({id,tags,replacementText:id}, f.view);
+  await submit("parent","Compaction:1-2"); await f.runtime.flush(f.view);
+  const before = await f.runtime.inspectProjection(f.view);
+  await submit("separate","#4"); await f.runtime.flush(f.view);
+  const reopen = new DynamiteRuntime(f.options);
+  const ranges = (await reopen.projection(f.view)).summaryRanges;
+  assert.deepEqual(ranges.map(r=>r.sourceEntryIds), [["e1","e2"],["e4"],["e6","e7","e8"]]);
+  assert.deepEqual(before.spans.filter(s=>s.kind==="p1").map(s=>[s.fromOrdinal,s.toOrdinal]), [[1,2],[6,8]]);
+  await assert.rejects(submit("skip","Compaction:3"), /Compaction:4/);
+  assert.equal((await submit("both","Compaction:3-4")).state,"queued");
+});
+
+for (const adopted of [false,true]) test("parent context change invalidates descendants on reopen, applied="+adopted, async () => {
+  const f=fixture({applicationMode:"automatic"});
+  f.seed(2,3,1); f.seed(5,6,2);
+  Object.assign(f.frame.artifacts.records[0], {contextEntryIds:["e1"],contextContentVersions:["v-e1"],
+    contextFingerprint:contentFingerprint([f.frame.fileEntries[0].message])});
+  await f.runtime.flush(f.view);
+  f.options.config.applicationMode="only-force-push";
+  await f.runtime.submitCompression({id:"combined",tags:"Compaction:1-2,#4",replacementText:"outdated"},f.view);
+  if(adopted) await f.runtime.flush(f.view);
+  f.frame.contextEntries[0].contentVersion="edited";
+  const runtime=new DynamiteRuntime(f.options);
+  await runtime.flush(f.view);
+  assert.equal((await runtime.changes(f.view))[0].state,"conflict");
+  assert(!(await runtime.projection(f.view)).summaryRanges.some(r=>r.sourceEntryIds.includes("e3")));
+  assert.equal((await runtime.submitCompression({id:"fresh",tags:"#2-6",replacementText:"new"},f.view)).state,"queued");
+});
+
+test("a stale manual candidate cannot reserve edited source entries forever", async()=>{
+  const f=fixture({applicationMode:"only-force-push"});
+  const submit=id=>f.runtime.submitCompression({id,tags:"#2",replacementText:id},f.view);
+  await submit("old");
+  f.frame.contextEntries[1].contentVersion="v2";
+  assert.equal((await submit("new")).state,"queued");
+});
+
+test("phase consolidation crosses only confirmed successful context housekeeping", async () => {
+  for (const [name, error, prose, pass, receipt] of [
+    ["ctx_reduce",false,"",false,"nothing queued; rejected: #1 (missing)"],
+    ["ctx_compress",false,"",false,JSON.stringify({id:"b",state:"not-found"})],
+    ["ctx_reduce", false, "", true], ["ctx_compress", false, "", true],
+    ["ctx_reduce", true, "", false], ["ctx_compress", false, "decision", false],
+    ["ctx_expand", false, "", false], ["read", false, "", false],
+  ]) {
+    const f = fixture({applicationMode:"automatic"});
+    Object.assign(f.frame.fileEntries[3].message, { role:"assistant", stopReason:"toolUse",
+      content:[{type:"text", text:prose}, {type:"toolCall",name,id:"c4",arguments:{id:"b"}}] });
+    Object.assign(f.frame.fileEntries[4].message, {
+      role:"toolResult",toolName:name,toolCallId:"c4",isError:error,content:receipt ?? (name==="ctx_reduce"?"queued 1 item(s): #2":JSON.stringify({id:"b",state:"applied",blockId:1})),
+    });
+    f.seed(1,2,1); f.seed(6,8,2);
+    await f.runtime.flush(f.view);
+    f.options.config.applicationMode = "only-force-push";
+    const submit = f.runtime.submitCompression({id:"merged",tags:"Compaction:1-2",replacementText:"done"},f.view);
+    if (!pass) await assert.rejects(submit,/contiguous.*#4-5/);
+    else {
+      assert.deepEqual((await submit).preservedUserIds, ["e3"]);
+      assert((await f.runtime.flush(f.view)).ok);
+      assert.deepEqual((await f.runtime.projection(f.view)).summaryRanges.map(r=>r.sourceEntryIds),
+        [["e1","e2"],["e4","e5","e6","e7","e8"]]);
+    }
+    assert.equal(f.calls,0);
+  }
+});
+
+test("merging summaries identifies untouched work and refuses the same hole until settled", async () => {
+  const f = fixture({ applicationMode:"automatic" });
+  f.seed(1,2,1); f.seed(6,8,2);
+  await f.runtime.flush(f.view);
+  f.options.config.applicationMode = "only-force-push";
+  const input = {id:"phase",tags:"Compaction:1-2",replacementText:"summary"};
+  await assert.rejects(f.runtime.submitCompression(input,f.view), /contiguous.*#4 \(assistant\).*#1-8/);
+  await f.runtime.reduce(parseTags("#4").targets,"model",f.view);
+  await assert.rejects(f.runtime.submitCompression(input,f.view), /contiguous.*#4/);
+  await f.runtime.flush(f.view);
+  const result = await f.runtime.submitCompression(input,f.view);
+  assert.deepEqual(result.preservedUserIds,["e3","e5"]);
+  assert.equal(f.calls, 0);
+});
+
 test("an authorized replacement stays pending below target and earns net credit only under pressure",async()=>{
   for (const size of [1000,35000]) {
     const f=fixture({applicationMode:"only-force-push"});

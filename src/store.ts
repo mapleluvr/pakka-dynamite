@@ -79,7 +79,7 @@ export type BlockRecord = {
 	runId: string;
 	verified: boolean;
 	/** Agent replacement identity; runId names the operation when no inference was made. */
-	change?: { id: string; digest: string; residualEntryIds: string[]; preservedUserIds?: string[]; reason?: string };
+	change?: { id: string; digest: string; replaces?: number[]; residualEntryIds: string[]; preservedUserIds?: string[]; preservedCustomIds?: string[]; reason?: string };
 	/** Source-linked P2/P3/P4; persisted atomically with P1 and its run. */
 	artifacts?: CompactionArtifacts;
 	/** SHA-256 of effective target/context messages for later application. */
@@ -142,6 +142,8 @@ export type PrefixRecord = {
 	atHostEntryId: string | null;
 	additions: import("./step-feedback.ts").PrefixDecision[];
 	remove: string[];
+	/** Planned prose bindings only; no transport acknowledgement. */
+	addresses?: [string, string][];
 };
 
 export type StoreRecord =
@@ -157,6 +159,7 @@ export type StoreRecord =
 export type StoreState = {
 	cuts?: import("./history-cut.ts").CutRecord[];
 	prefix: Map<string, import("./step-feedback.ts").PrefixDecision>;
+	addresses: Map<string, string>;
 	pairRecords: PairRecord[];
 	appliedPairIds: Set<string>;
 	header?: HeaderRecord;
@@ -376,12 +379,30 @@ export function stageProof(content: string, ids: readonly string[], retained: re
 	return `stage-v1:${content}:${layout}`;
 }
 
+// A prior reader must not apply a collaboration-aware stage as a user-only stage.
+function collaborationProof(content: string, ids: readonly string[], users: readonly string[], custom: readonly string[]) {
+	const layout = createHash("sha256").update(JSON.stringify([content, ids, users, custom])).digest("hex");
+	return `stage-v2:${content}:${layout}`;
+}
+
+function lineageProof(content:string, ids:readonly string[], change:NonNullable<BlockRecord["change"]>) {
+	const hash = createHash("sha256").update(JSON.stringify([content,ids,change.id,change.digest,
+		change.replaces, change.preservedUserIds ?? [], change.preservedCustomIds ?? [], change.residualEntryIds])).digest("hex");
+	return `stage-v3:${content}:${hash}`;
+}
+
 export function encodeRecord(record: StoreRecord): StoreRecord {
-	if (record.type !== "block" || !record.change?.preservedUserIds?.length) return record;
+	if (record.type !== "block" || !record.change) return record;
+	const {preservedUserIds: users, preservedCustomIds: custom} = record.change;
+	if (record.change.replaces && record.sourceFingerprint)
+		return {...record, sourceFingerprint:lineageProof(record.sourceFingerprint,record.originalBlockIds,record.change)};
+	if (!users?.length && !custom?.length) return record;
 	if (!record.sourceFingerprint) throw Error("Missing stage source fingerprint");
 	return {
 		...record,
-		sourceFingerprint: stageProof(record.sourceFingerprint, record.originalBlockIds, record.change.preservedUserIds),
+		sourceFingerprint: custom?.length
+			? collaborationProof(record.sourceFingerprint, record.originalBlockIds, users ?? [], custom)
+			: stageProof(record.sourceFingerprint, record.originalBlockIds, users!),
 	};
 }
 
@@ -398,7 +419,20 @@ function parseBlock(raw: Record<string, unknown>): BlockRecord | undefined {
 	const originals = asStringArray(raw.originalBlockIds);
 	if (!originals || originals.length === 0) return undefined;
 	let fingerprint = asString(raw.sourceFingerprint);
-	if (fingerprint?.startsWith("stage-v1:")) {
+	const custom = asStringArray(fields(raw.change)?.preservedCustomIds);
+	const change = raw.change as BlockRecord["change"];
+	if (change?.replaces || fingerprint?.startsWith("stage-v3:")) {
+		const content = fingerprint?.split(":")[1];
+		if (!content || !change?.replaces || !/^[a-f0-9]{64}$/.test(content) ||
+			lineageProof(content,originals,change)!==fingerprint) return undefined;
+		fingerprint = content;
+	} else if (custom?.length || fingerprint?.startsWith("stage-v2:")) {
+		const content = fingerprint?.split(":")[1];
+		const users = asStringArray(fields(raw.change)?.preservedUserIds) ?? [];
+		if (!content || !custom?.length || !/^[a-f0-9]{64}$/.test(content) ||
+			collaborationProof(content, originals, users, custom) !== fingerprint) return undefined;
+		fingerprint = content;
+	} else if (fingerprint?.startsWith("stage-v1:")) {
 		const content = fingerprint.split(":")[1];
 		const retained = asStringArray(fields(raw.change)?.preservedUserIds);
 		if (!retained?.length || !/^[a-f0-9]{64}$/.test(content) ||
@@ -537,8 +571,21 @@ export function decodeRecord(value: unknown): StoreRecord | undefined {
 				typeof item.hint !== "string" || /[\r\n]/.test(item.hint)) return;
 			additions.push({ entryId: item.entryId, version: item.version, hint: item.hint });
 		}
+		const addresses: [string,string][] = [];
+		if (raw.addresses !== undefined) {
+			if (!Array.isArray(raw.addresses)) return;
+			const seen = new Set<string>();
+			for (const pair of raw.addresses) {
+				if (!Array.isArray(pair) || pair.length !== 2 ||
+					!pair.every(value => typeof value === "string" && value.length > 0) ||
+					pair[0] === pair[1] || seen.has(pair[0])) return;
+				seen.add(pair[0]);
+				addresses.push([pair[0],pair[1]]);
+			}
+		}
 		return { type: "prefix", id: raw.id as string, timestamp: raw.timestamp as string,
-			atHostEntryId: raw.atHostEntryId as string | null, additions, remove: [...raw.remove] };
+			atHostEntryId: raw.atHostEntryId as string | null, additions, remove: [...raw.remove],
+			...(addresses.length ? {addresses} : {}) };
 	}
 	if (!validRecordFields(raw)) return undefined;
 	if (raw.type === "block" && raw.artifacts !== undefined) {
@@ -578,7 +625,7 @@ function validRecordFields(raw: Record<string, unknown>): boolean {
 	if (raw.type === "prefix") return strings(raw.remove) && Array.isArray(raw.additions);
 	if (raw.type === "block" && raw.change !== undefined) {
 		const change = fields(raw.change);
-		if (!change || !string(change.id) || !string(change.digest) || !strings(change.residualEntryIds) || (change.preservedUserIds !== undefined && !strings(change.preservedUserIds)) || (change.reason !== undefined && typeof change.reason !== "string")) return false;
+		if (!change || !string(change.id) || !string(change.digest) || !strings(change.residualEntryIds) || (change.replaces !== undefined && (!Array.isArray(change.replaces) || !change.replaces.every(id => Number.isSafeInteger(id) && id > 0 && id < Number(raw.blockId)))) || (change.preservedUserIds !== undefined && !strings(change.preservedUserIds)) || (change.preservedCustomIds !== undefined && !strings(change.preservedCustomIds)) || (change.reason !== undefined && typeof change.reason !== "string")) return false;
 	}
 	if (raw.type === "block") return blockId(raw.blockId) && strings(raw.originalBlockIds) && (raw.originalBlockIds as string[]).length > 0 && string(raw.runId) && typeof raw.text === "string" && typeof raw.verified === "boolean" &&
 		["sourceFingerprint", "contextFingerprint"].every((key) => optional(key, string)) &&
@@ -650,6 +697,7 @@ export function foldRecords(
 ): StoreState {
 	const state: StoreState = {
 		prefix: new Map(),
+		addresses: new Map(),
 		pairRecords: [], appliedPairIds: new Set(),
 		blocks: new Map(),
 		runs: [],
@@ -676,6 +724,9 @@ export function foldRecords(
 		if (record.type === "prefix") {
 			for (const id of record.remove) state.prefix.delete(id);
 			for (const row of record.additions) state.prefix.set(row.entryId, row);
+			// Rewriting a feedback suffix does not move a prior reply onto another input.
+			for (const [source, carrier] of record.addresses ?? [])
+				if (!state.addresses.has(source)) state.addresses.set(source,carrier);
 			continue;
 		}
 		if (record.type === "pair-edit") {
@@ -722,12 +773,18 @@ export function commitBlockIds(state: StoreState, blockIds: readonly number[]): 
 	for (const blockId of blockIds) {
 		const block = state.blocks.get(blockId);
 		if (block?.change) {
-			const ids = new Set(block.originalBlockIds);
-			for (const prior of state.blocks.values()) {
-				if (prior.blockId !== blockId && prior.originalBlockIds.some(id => ids.has(id))) {
-					state.retiredBlockIds.add(prior.blockId);
-					state.committedBlockIds.delete(prior.blockId);
-				}
+			// Older records lack the decision list. Reconstruct it only from
+			// actual coverage, never from retained inputs in the evidence span.
+			const coverage = (b: BlockRecord) => {
+				const keep = new Set([...(b.change?.preservedUserIds ?? []), ...(b.change?.preservedCustomIds ?? [])]);
+				return b.originalBlockIds.filter(id => !keep.has(id));
+			};
+			const ids = new Set(coverage(block));
+			for (const priorId of block.change.replaces ?? [...state.committedBlockIds]) {
+				const prior = state.blocks.get(priorId);
+				if (!prior || priorId === blockId || !coverage(prior).some(id => ids.has(id))) continue;
+				state.retiredBlockIds.add(priorId);
+				state.committedBlockIds.delete(priorId);
 			}
 		}
 		if (!state.retiredBlockIds.has(blockId)) state.committedBlockIds.add(blockId);

@@ -55,6 +55,32 @@ function setup() {
   }
   return { s, view, queue, apply };
 }
+test("recheck the native source separately from carrier permissions, including stale hooks", async () => {
+  const {projectToolHistory}=await import("../src/core/index.ts");
+  const {s,view,queue,apply}=setup();
+  queue([patch]); apply();
+  const edited=view().ranges;
+  const messages=s.visible.flatMap(e=>e.messages);
+  const run=(allowArguments,actual=messages)=>projectToolHistory({
+    entries:s.visible,messages:actual,edited,visible:s.visibleIds,protectedIds:s.protectedIds,
+    covered:new Map(),reduced:new Set(),allowArguments:()=>allowArguments
+  });
+  const immutable=run(false);
+  assert.equal(immutable.fallback.get("e1"),"fixed-call");
+  assert.equal(immutable.spent.size,3);
+  assert(!("evidence" in immutable.spent.get("e1")));
+  assert.equal(run(true).patchesById.get("e1").content[1].arguments.a,"notes");
+  const changed=structuredClone(messages);
+  changed[2].content[0].text="corrected after planning";
+  for (const allow of [true,false]) {
+    const checked=run(allow,changed);
+    assert.equal(checked.fallback.size,0);
+    assert.equal(checked.patchesById.size,0);
+    assert.equal(checked.spent.size,0);
+  }
+  assert.equal(run(false,messages.concat(messages[1])).spent.size,0);
+});
+
 test("opt-in result overlays: parallel editing preserves explicit pending and applied reductions", () => {
   const { s, view, queue, apply } = setup();
   const first = { kind: "message", entryId: "e2" };

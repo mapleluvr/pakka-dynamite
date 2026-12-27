@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { pairProjection } from "./tool-pairs.ts";
+import { pairProjection, planPhase, settledManagement, type PhaseBlock } from "./core/index.ts";
 import { parseTags } from "./tags.ts";
 import { blockReadiness, coveredEntryIds } from "./projection.ts";
 import { contentFingerprint } from "./compressor.ts";
 import type { BlockRecord } from "./store.ts";
-import { appliedCommittedBlocks, type Snapshot } from "./snapshot.ts";
+import { appliedCommittedBlocks, validParents, type Snapshot } from "./snapshot.ts";
 
 export type CompressionSubmission = {
   id: string;
@@ -19,6 +19,7 @@ export type CompressionReceipt = {
   sourceEntryIds: string[];
   residualEntryIds: string[];
   preservedUserIds: string[];
+  preservedCustomIds?: string[];
   reason?: string;
 };
 export function submissionDigest(input: CompressionSubmission): string {
@@ -45,7 +46,7 @@ export function changeReceipt(
   block: BlockRecord,
   snapshot: Snapshot,
 ): CompressionReceipt {
-  const ready = blockReadiness(
+  const ready = !validParents(block, snapshot) ? {ready:false,reason:"content-changed"} as const : blockReadiness(
     block,
     snapshot.visibleIds,
     snapshot.protectedIds,
@@ -66,6 +67,7 @@ export function changeReceipt(
     sourceEntryIds: [...block.originalBlockIds],
     residualEntryIds: [...block.change!.residualEntryIds],
     preservedUserIds: [...(block.change!.preservedUserIds ?? [])],
+    ...(block.change!.preservedCustomIds ? { preservedCustomIds: [...block.change!.preservedCustomIds] } : {}),
     ...(!ready.ready ? { reason: ready.reason } : {}),
   };
 }
@@ -79,45 +81,39 @@ export function resolveCompression(
     parsed = parseTags(input.tags);
   if (!parsed.targets.length || parsed.invalid.length)
     throw Error("Invalid compression targets");
-  const selected = new Set<string>();
+  const applied = appliedCommittedBlocks(snapshot);
+  const explicitMessages = new Set<string>();
+  const explicitBlockByEntry = new Map<string, number>();
   for (const target of parsed.targets) {
     if (target.kind === "message") {
       const id = snapshot.entryIdByOrdinal.get(target.ordinal);
-      if (!id) throw Error("Unknown source ordinal");
-      selected.add(id);
+      if (!id || !snapshot.visibleIds.has(id)) throw Error("Unknown source ordinal");
+      explicitMessages.add(id);
     } else {
-      const block = snapshot.state.blocks.get(target.blockId);
-      if (!block || snapshot.state.retiredBlockIds.has(block.blockId))
+      const block = applied.find(b => b.blockId === target.blockId);
+      if (!block || [...snapshot.state.applied, ...snapshot.state.pending].some(t =>
+        t.kind === "block" && t.blockId === target.blockId))
         throw Error("Unknown or superseded compaction block");
-      block.originalBlockIds.forEach((id) => selected.add(id));
+      for (const id of block.originalBlockIds) explicitBlockByEntry.set(id, block.blockId);
     }
   }
-  if(snapshot.state.pairRecords.some(r=>r.id===input.id))throw Error("Compression identity reused");
+  if (snapshot.state.pairRecords.some(r => r.id === input.id)) throw Error("Compression identity reused");
+  const blocks: PhaseBlock[] = applied.map(b => ({
+    blockId: b.blockId, originalBlockIds: [...coveredEntryIds([b])],
+  }));
+  for (const b of snapshot.state.blocks.values()) {
+    if (b.change && changeReceipt(b, snapshot).state === "queued")
+      blocks.push({ blockId:b.blockId, originalBlockIds:[...coveredEntryIds([b])], pendingChange:b.change.id });
+  }
+  const { ordered: parts, selected, residual, replaces, users: preservedUserIds, custom: preservedCustomIds, ids } = planPhase({
+    visible: snapshot.visible, alignmentEntries: snapshot.alignmentEntries, protectedIds: snapshot.protectedIds,
+    pending: snapshot.state.pending, applied: snapshot.state.applied, blocks, partial: "restore",
+    explicitMessages, explicitBlockByEntry, pendingIds: new Set(),
+    isHousekeepingCall: (call, receipt) => settledManagement(call.name, call.arguments, receipt),
+  });
   const paired = pairProjection(snapshot).occupied;
-  if([...selected].some(id=>paired.has(id)))throw Error("Pair edit already owns this group");
-  const parts = snapshot.visible.filter((e) => selected.has(e.entryId));
-  const start = snapshot.visible.indexOf(parts[0]);
-  if (
-    parts.length !== selected.size ||
-    parts.some((p, i) => p !== snapshot.visible[start + i])
-  )
-    throw Error("Compression requires a contiguous current source range");
-  const residual = new Set<string>();
-  const inherited = new Set<string>();
-  for (const prior of appliedCommittedBlocks(snapshot)) {
-    if (prior.originalBlockIds.some((id) => selected.has(id))) {
-      for (const id of coveredEntryIds([prior])) {
-        if (selected.has(id)) inherited.add(id);
-        else residual.add(id);
-      }
-    }
-  }
-  // Bind user contributions as evidence without replacing them. Rewriting an
-  // older summary must not bring back sources it had already removed.
-  const preservedUserIds = parts
-    .filter(e => !inherited.has(e.entryId) && e.messages.some(m => m.role === "user"))
-    .map(e => e.entryId);
-  if (parts.length === preservedUserIds.length) throw Error("Include completed work alongside user messages");
+  if ([...selected].some(id => paired.has(id))) throw Error("Pair edit already owns this group");
+  if (!ids.length) throw Error("Include completed work alongside user messages");
   const block: BlockRecord = {
     type: "block",
     id: input.id,
@@ -134,7 +130,9 @@ export function resolveCompression(
     change: {
       id: input.id,
       digest,
+      ...(replaces.size ? { replaces: [...replaces] } : {}),
       ...(preservedUserIds.length ? {preservedUserIds} : {}),
+      ...(preservedCustomIds.length ? {preservedCustomIds} : {}),
       residualEntryIds: snapshot.visible
         .filter((e) => residual.has(e.entryId))
         .map((e) => e.entryId),

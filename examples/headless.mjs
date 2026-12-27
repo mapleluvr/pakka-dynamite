@@ -15,6 +15,8 @@ const entries = Array.from({ length: 8 }, (_, index) => ({
 const artifacts = { key: "demo-session", version: "0", records: [] };
 const config = {
 	autoCompress: true,
+	// Let the ordinary flush adopt the background summary in this example.
+	applicationMode: "automatic",
 	protectedTail: { steps: 2, tokens: 1 },
 	compressionWindowTokens: 1,
 	compressionMaxWindowTokens: 60000,

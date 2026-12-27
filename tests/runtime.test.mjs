@@ -131,7 +131,7 @@ test("unknown occupancy fallback ages by successful requests, never by repeated 
   assert.equal(readRecords(storePath).find(r=>r.type==="cursor").lastTrigger.policyReason,"wait");
 });
 
-test("context hook tags every raw message with its ordinal", async () => {
+test("context hook leaves replies untouched and relocates their ordinals", async () => {
 	const { view, runtime, entries } = setup();
 	const projected = await runtime.onContext(
 		entries.map((entry) => entry.message),
@@ -139,9 +139,9 @@ test("context hook tags every raw message with its ordinal", async () => {
 	);
 	assert.deepEqual(texts(projected), [
 		"[#1] first question",
-		"[#2] first answer",
-		"[#3] second question",
-		"[#4] second answer",
+		"first answer",
+		"[#3] [prev assistant: #2] second question",
+		"second answer",
 	]);
 });
 
@@ -159,7 +159,7 @@ test("reduce marks wait for a trigger, then apply", async () => {
 		entries.map((entry) => entry.message),
 		view,
 	);
-	assert.equal(texts(quiet)[1], "[#2] first answer");
+	assert.equal(texts(quiet)[1], "first answer");
 
 	// A one-token threshold turns the next request into a trigger request.
 	writeConfig(agentDir, {
@@ -232,7 +232,7 @@ test("flush applies a queued reduce even without a candidate", async () => {
 		"[#1] first question",
 		"[#2 omitted]",
 		"[#3] second question",
-		"[#4] second answer",
+		"second answer",
 	]);
 
 	const applied = readRecords(storePath).filter(
@@ -299,7 +299,7 @@ test("flush commits a finished block and later requests use it", async () => {
 	);
 	assert.deepEqual(texts(beforeFlush).slice(0, 2), [
 		"[#1] first question",
-		"[#2] first answer",
+		"first answer",
 	]);
 
 	const result = await runtime.flush(view);
@@ -313,7 +313,7 @@ test("flush commits a finished block and later requests use it", async () => {
 	assert.deepEqual(texts(afterFlush), [
 		"[Compaction:1]\nturn one in short",
 		"[#3] second question",
-		"[#4] second answer",
+		"second answer",
 	]);
 
 	const cursors = readRecords(storePath).filter(
@@ -485,9 +485,9 @@ test("the queue length is billed usage, not a text estimate", async () => {
 	);
 	assert.deepEqual(texts(projected).slice(0, 4), [
 		"[#1] first question",
-		"[#2] first answer",
+		"first answer",
 		"[#3 omitted]",
-		"[#4] second answer",
+		"second answer",
 	]);
 	const applied = readRecords(storePath).filter(
 		(record) => record.type === "reduce" && record.op === "apply",
@@ -504,7 +504,7 @@ test("the billed queue length also keeps a trigger from firing", async () => {
 		entries.map((entry) => entry.message),
 		view,
 	);
-	assert.equal(texts(projected)[2], "[#3] second question");
+	assert.equal(texts(projected)[2], "[#3] [prev assistant: #2] second question");
 	assert.equal(
 		readRecords(storePath).filter(
 			(record) => record.type === "reduce" && record.op === "apply",
@@ -563,10 +563,10 @@ test("a /tree branch summary is a boundary: untagged, unreducible, uncounted", a
 		projected.map((message) => message.summary ?? message.content[0].text),
 		[
 			"[#1] first question",
-			"[#2] first answer",
+			"first answer",
 			"the abandoned branch",
-			"[#3] second question",
-			"[#4] second answer",
+			"[#3] [prev assistant: #2] second question",
+			"second answer",
 		],
 	);
 
@@ -602,7 +602,7 @@ test("a compaction entry is a boundary even though it hides entries", async () =
 	);
 	assert.deepEqual(
 		projected.map((message) => message.summary ?? message.content[0].text),
-		["a host summary of earlier work", "[#1] kept question", "[#2] kept answer"],
+		["a host summary of earlier work", "[#1] kept question", "kept answer"],
 	);
 
 	const queued = await runtime.reduce(
@@ -672,7 +672,7 @@ test("async compression stores a block that flush then commits", async () => {
 	);
 	assert.deepEqual(texts(before).slice(0, 2), [
 		"[#1] first question",
-		"[#2] first answer",
+		"first answer",
 	]);
 
 	const flushed = await runtime.flush(view);
@@ -684,7 +684,7 @@ test("async compression stores a block that flush then commits", async () => {
 	assert.deepEqual(texts(after)[0], `[Compaction:1]\n${summary.text}`);
 	assert.deepEqual(texts(after).slice(1), [
 		"[#3] second question",
-		"[#4] second answer",
+		"second answer",
 	]);
 });
 
@@ -1287,7 +1287,7 @@ test("host bookkeeping entries do not consume ordinals", async () => {
 	);
 	assert.deepEqual(texts(projected), [
 		"[#1] first question",
-		"[#2] first answer",
+		"first answer",
 	]);
 });
 
@@ -1333,7 +1333,7 @@ test("an occupancy trigger commits a candidate on the triggering request", async
 	assert.deepEqual(texts(projected), [
 		"[Compaction:1]\nturn one in short",
 		"[#3] second question",
-		"[#4] second answer",
+		"second answer",
 	]);
 	const cursors = readRecords(storePath).filter(
 		(record) => record.type === "cursor",

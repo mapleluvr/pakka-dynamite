@@ -53,8 +53,25 @@ test("public host applies direct text, preserves archive and exposes search/expa
     const fresh=activate(reopened);
     service = createDynamite(fresh.binding, { config: smallConfig });
     assert.equal((await service.changes())[0].state, "applied");
+    // A saved workbench link must work on a cold reopen before the first search.
+    const saved = { id: hit.id, version: hit.version };
+    const resume = service.workingHistory({view:"resume",tokenLimit:2048});
+    assert.match(resume.users[0].text,/after$/);
+    assert.match(resume.phases[0].text,/Verified direct/);
+    assert.equal(resume.phases[0].version,derived.version);
+    const one=service.workingHistory({view:"users",limit:1});
+    assert.equal(one.nextBefore,one.users[0].tag);
+    const older=service.workingHistory({view:"users",limit:1,before:one.nextBefore});
+    assert(older.users[0].tag<one.users[0].tag);
+    assert.equal(service.workingHistory({view:"users",tokenLimit:1}).reason,"insufficient_budget");
+    assert.throws(()=>service.workingHistory({view:"resume",tag:1}),/history/i);
+    assert.match(service.expandDetailed(saved).text, /SOURCE-2/);
+    assert.match(service.expandDetailed({ id: derived.id, version: derived.version }).text, /Verified direct/);
+    assert.throws(() => service.expandDetailed({ ...saved, version: "stale" }), /version|unavailable/i);
     assert.equal(service.search({query:"SOURCE-2",mode:"exact"}).hits.length,1);
     fresh.owner.deactivateStrategy("default-context-strategy");
+    assert.throws(() => service.workingHistory({view:"users"}),/lease|active|revoked|strategy/i);
+    assert.throws(() => service.expandDetailed(saved), /lease|active|revoked|strategy/i);
     assert.throws(()=>service.expand({id:hit.id,version:hit.version}),/lease|active|revoked|strategy/i);
     assert.equal(f.requests.length, requests + 1);
   } finally {

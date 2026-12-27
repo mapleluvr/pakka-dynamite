@@ -201,6 +201,8 @@ const WINDOW_RETRY_COOLDOWN_MS = 10 * 60_000;
  */
 const COMPRESSION_TIMEOUT_MS = 5 * 60_000;
 
+class AdoptionConflict extends Error {}
+
 export class DynamiteRuntime {
 	readonly #planner = createRequestPlanner();
 	readonly #notifications = new Map<string, number>();
@@ -328,10 +330,11 @@ export class DynamiteRuntime {
 	/** Persist only display decisions, never a claim about delivery by the transport. */
 	async preparePrefix(
 		view: HostView, snapshot: Snapshot, additions: import("./step-feedback.ts").PrefixDecision[], remove: string[],
+		addresses?: [string,string][],
 	): Promise<unknown> {
 		const version = await this.#write(snapshot, [{
 			type: "prefix", id: newRecordId(), atHostEntryId: snapshot.leafId,
-			timestamp: this.#now(), additions, remove,
+			timestamp: this.#now(), additions, remove, ...(addresses?.length ? {addresses} : {}),
 		}]);
 		const current = await this.#afterTrigger(view, this.config(view), snapshot, version);
 		this.#stop.signal.throwIfAborted();
@@ -435,6 +438,8 @@ export class DynamiteRuntime {
 			artifactVersion: snapshot.frame.artifacts.version,
 			entryPatches,
 			...(spentCalls.length ? {spentCalls} : {}),
+			...(rendered.omissions.length ? {omissions:rendered.omissions} : {}),
+			...(rendered.addressBindings ? {addressBindings:rendered.addressBindings} : {}),
 			...(snapshot.history && {historyRanges:snapshot.history.runs}),
 			summaryRanges,
 		};
@@ -540,7 +545,7 @@ export class DynamiteRuntime {
 		// already checked, including the full-span evidence job.
 		for (const job of checked) job.signal.throwIfAborted();
 		this.#stop.signal.throwIfAborted();
-		return summaryRanges;
+		return summaryRanges.sort((a,b) => positions.get(a.sourceEntryIds[0])! - positions.get(b.sourceEntryIds[0])!);
 	}
 
 	#assertManualCompressionAllowed(config: DynamiteConfig): void {
@@ -638,14 +643,16 @@ export class DynamiteRuntime {
 	#readyCandidates(snapshot: Snapshot, force = false): BlockRecord[] {
 		const candidates = candidateBlocks(snapshot);
 		const active: BlockRecord[] = [];
-		for (const block of candidates.filter(block => block.change).reverse()) {
-			if (!active.some(selected => selected.originalBlockIds.some(id => block.originalBlockIds.includes(id)))) active.push(block);
-		}
-		if (force || this.config().applicationMode === "automatic") {
-			for (const block of candidates.filter(block => !block.change)) {
-				if (!active.some(selected => selected.originalBlockIds.some(id => block.originalBlockIds.includes(id)))) active.push(block);
-			}
-		}
+		const occupied = new Set<string>();
+		const consider = (block: BlockRecord) => {
+			const ids = coveredEntryIds([block]);
+			if ([...ids].some(id => occupied.has(id))) return;
+			active.push(block);
+			for (const id of ids) occupied.add(id);
+		};
+		candidates.filter(block => block.change).reverse().forEach(consider);
+		if (force || this.config().applicationMode === "automatic")
+			candidates.filter(block => !block.change).forEach(consider);
 		return active;
 	}
 
@@ -903,7 +910,9 @@ export class DynamiteRuntime {
 								});
 								finalOutcome = outcome;
 								try {
-									const usable = await adopt(async () => {
+									// Only a confirmed no-commit may re-enter local adoption. Re-read the window,
+									// its authority and coverage each time, retaining the sealed model outcome.
+									const persist = async (remaining: number):Promise<boolean> => {
 										signal.throwIfAborted();
 
 										await job.check();
@@ -917,7 +926,9 @@ export class DynamiteRuntime {
 										// host reservations/unknown state; never fabricate adoption authority.
 										if (job.requiresAttemptReceipt && !outcome.attemptId)
 											throw new Error("Host inference has no attempt receipt; outcome adoption unavailable");
-										const usable = this.#isCompressionPlanUsable([plan], completion);
+										const blocked = remaining < 2 ? coveredEntryIds(projectionBlocks(activeCoverageBlocks(completion))) : undefined;
+										const usable = this.#isCompressionPlanUsable([plan], completion) &&
+											(!blocked || !window.entryIds.some(id=>blocked.has(id)));
 										const blockId = this.#nextBlockId(completion);
 										if (usable && outcome.status === "ok") {
 											outcome = {
@@ -951,13 +962,19 @@ export class DynamiteRuntime {
 												nextAttemptIndex: attemptIndex,
 											},
 										};
-										await this.#write(
-											completion,
-											records,
-											job,
-											outcome.attemptId ? [outcome.attemptId] : undefined,
-											checkpoint,
-										);
+										try {
+											await this.#write(
+												completion,
+												records,
+												job,
+												outcome.attemptId ? [outcome.attemptId] : undefined,
+												checkpoint,
+												remaining > 0 && !!outcome.attemptId,
+											);
+										} catch (error) {
+											if (remaining > 0 && error instanceof AdoptionConflict) return persist(remaining - 1);
+											throw error;
+										}
 										if (usable && outcome.status === "ok") {
 											this.#blockJobs.set(`${completion.path}:${blockId}`, {
 												job,
@@ -973,7 +990,8 @@ export class DynamiteRuntime {
 											);
 										}
 										return usable;
-									});
+									};
+									const usable = await adopt(() => persist(2));
 									if (!usable) return false;
 									if (accepted) break;
 								} catch (error) {
@@ -1697,6 +1715,7 @@ export class DynamiteRuntime {
 		job?: CompressionJob,
 		attemptIds?: readonly string[],
 		checkpoint?: import("./ports.ts").WorkCheckpoint,
+		retryConflict = false,
 	): Promise<string> {
 		if (this.#shutDown) throw new Error("Dynamite shutdown");
 		if (this.#storageFaults.has(snapshot.path)) throw new Error(this.#storageFaults.get(snapshot.path));
@@ -1709,7 +1728,9 @@ export class DynamiteRuntime {
 				job,
 				attemptIds,
 				checkpoint,
+				...(retryConflict && { retryConflict }),
 			});
+			if (receipt.status === "conflict" && retryConflict) throw new AdoptionConflict(receipt.error);
 			if (
 				receipt.status !== "committed" ||
 				!receipt.version ||
@@ -1718,6 +1739,7 @@ export class DynamiteRuntime {
 				throw new Error(receipt.status === "committed" ? "invalid persistence receipt" : receipt.error);
 			return receipt.version;
 		} catch (error) {
+			if (error instanceof AdoptionConflict) throw error;
 			const detail = "storage persistence failed or unknown: " + describeError(error);
 			this.#storageFaults.set(snapshot.path, detail);
 			throw new Error(detail);

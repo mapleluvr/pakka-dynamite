@@ -213,7 +213,9 @@ test("injected runtime returns entry/range intents against its post-trigger arti
 	assert.equal(plan.basis.version, "2");
 	assert.notEqual(plan.basis, before.basis);
 	assert.equal(plan.artifactVersion, "2");
-	assert.deepEqual(plan.entryPatches[0], { entryId: "e1", messages: [{ role: "assistant", content: [{ type: "text", text: "[#1 omitted]" }], timestamp: 1 }] });
+	assert.deepEqual(plan.omissions, [{ sourceEntryIds:["e1"], summary:"[#1 omitted]" }]);
+	assert(!plan.entryPatches.some(p => p.entryId === "e1"));
+	assert.deepEqual(plan.entryPatches[0].messages, [s.entries[1].message]);
 	assert.equal(s.entries[0].message.content[0].text, "step-1");
 });
 test("each complete fixed retry chain has one host job and exact source metadata", async () => {

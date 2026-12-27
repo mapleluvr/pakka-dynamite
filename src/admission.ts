@@ -1,3 +1,4 @@
+import { planCapacity, searchCut } from "./core/capacity.ts";
 import { randomUUID } from "node:crypto";
 import { knownWindow, tokenCount } from "./accounting.ts";
 import { readableGroups, removableGroups, sources, type CutRecord } from "./history-cut.ts";
@@ -58,29 +59,26 @@ export async function admit<T>(
 	const unchanged = {plan:initial.plan, fingerprint:p.fingerprint};
 	if (limit===null) return p.trusted && p.protocolComplete ? unchanged : {plan:initial.plan,fingerprint:""};
 	if (!knownWindow(limit) || !measured(p)) return {reason:"dynamite:capacity-unknown"};
-	if (p.inputTokens<=limit) return unchanged;
-	if (!p.managed && p.cutTarget===null) return {reason:"dynamite:unmanaged-history"};
-	if (p.lowerBound<=limit && p.cutTarget===null) return {reason:"dynamite:capacity-uncertain"};
+	const { action, target } = planCapacity({
+		total:p.inputTokens, lowerBound:p.lowerBound, limit, managed:p.managed,
+		authorized:p.cutTarget!==null, target:p.cutTarget!==null ? limit : trigger,
+	});
+	if (action==="send") return unchanged;
+	if (action==="takeover") return {reason:"dynamite:unmanaged-history"};
+	if (action==="uncertain") return {reason:"dynamite:capacity-uncertain"};
+	if (action!=="cut") return {reason:"dynamite:capacity-unknown"};
 	if (!snapshot.leafId || !p.requestId || !p.workId) return {reason:"dynamite:history-unavailable"};
 	const candidates = removableGroups(snapshot,p.protectedEntryIds,spans);
 	if (!candidates) return {reason:"dynamite:history-incomplete"};
 	const groups = readableGroups(snapshot,candidates);
-	const target = Math.min(limit,trigger??limit);
 	const proof = sources(snapshot.frame,snapshot.visible);
-	let best: {ids:string[]; plan:T; tokens:number; fingerprint:string}|undefined;
-	// Find the shortest removable prefix reaching the trigger. Even if the
-	// trigger cannot be reached, a measured, safe reduction may fit the limit.
-	let lo=1, hi=groups.length;
-	while (lo<=hi) {
-		const n=Math.floor((lo+hi)/2);
+	const best = await searchCut(groups.length,limit,Math.min(target,trigger??limit),async n=>{
 		const ids=groups.slice(0,n).flat();
 		const {plan,encoded:q}=await preview(ids);
-		if (!sameRequest(p,q) || !measured(q)) return {reason:"dynamite:capacity-unknown"};
-		if (q.inputTokens<=limit && (!best || q.inputTokens<=target || best.tokens>q.inputTokens))
-			best={ids,plan,tokens:q.inputTokens,fingerprint:q.fingerprint};
-		if (q.inputTokens>target) lo=n+1;
-		else hi=n-1;
-	}
+		if (!sameRequest(p,q) || !measured(q)) return;
+		return {ids,plan,tokens:q.inputTokens,fingerprint:q.fingerprint};
+	});
+	if (best===undefined) return {reason:"dynamite:capacity-unknown"};
 	if (!best) return {reason:groups.length<candidates.length
 		? "dynamite:history-unavailable" : "dynamite:capacity-exceeded"};
 	const cut: CutRecord = {

@@ -98,7 +98,7 @@ test("system and context edits align included/excluded bash without raw renumber
 		service = install(binding);
 		const user = host.connect("mixed-ui", ["input.submit"]);
 		await next(host, user, "NUMBER-MIXED");
-		assert.match(wireText(f.requests.at(-1)), /\[#3\] Ran `echo DANGEROUS/);
+		assert.match(wireText(f.requests.at(-1)), /\[#3\] \[prev assistant: #2\] Ran `echo DANGEROUS/);
 		assert.match(wireText(f.requests.at(-1)), /\[#4\] EFFECTIVE-EDITED/);
 		assert.doesNotMatch(wireText(f.requests.at(-1)), /RAW-EDITED|EXCLUDED-OUTPUT/);
 		const before = await raw(host);
