@@ -35,6 +35,8 @@ export type ContextExpand = {
   limit?: number;
 };
 export type ContextHit = Omit<ContextDocument, "text"> & {
+  /** Present when sourceEntryIds and sourceRefs preview the boundaries only. */
+  sourceCount?: number;
   sourceRefs?: { entryId: string; id: string; version: string }[];
   matchOffset: number;
   matchEnd: number;
@@ -79,7 +81,8 @@ export type ReadOptions = {
   /** An open ctx_search call contains its own query, not evidence of a prior match. */
   callingDocument?: string;
   /** Include host provenance before measuring the final wire text. */
-  enrich?: (hit: ContextHit) => Pick<ContextHit, "sourceStatus" | "sourceRefs" | "resident">;
+  enrich?: (hit: ContextHit) => Pick<ContextHit, "sourceStatus" | "sourceRefs" | "resident" | "sourceCount"> &
+    Partial<Pick<ContextHit, "sourceEntryIds">>;
 };
 type Measured = { tokenCount: number; estimated: boolean };
 function meter<T extends object>(value: T, opts: ReadOptions): T & Measured {
@@ -659,68 +662,101 @@ function activeSearch(entries: readonly ToolEntry[]) {
   }
 }
 
+/** Resolve one authorized source. Search, its database and the index frontier are independent. */
+export function expandContext(
+  input: ContextRead,
+  data: {
+    scope: string;
+    sourceScope?: string;
+    entries: readonly ToolEntry[];
+    document: (id: string) => Pick<ContextDocument, "version" | "text"> | undefined;
+  },
+  countText?: ReadOptions["countText"],
+) {
+  const { entries, sourceScope = data.scope } = data;
+  const opts = { countText };
+  let { id, version, tag, key } = input;
+  let doc: Pick<ContextDocument, "text" | "version"> | undefined;
+  if (tag !== undefined) {
+    if (id !== undefined || version !== undefined) throw Error("Use tag or id + version, not both");
+  } else {
+    if (typeof id !== "string" || typeof version !== "string" || key !== undefined)
+      throw Error("Supply id + version or a current tag");
+    if (id.startsWith("field:")) {
+      try {
+        if (id.length > 8192) throw Error();
+        [tag, key] = JSON.parse(Buffer.from(id.slice(6), "base64url").toString());
+        if (typeof key !== "string" || typeof tag !== "number") throw Error();
+      } catch {
+        throw Error("Invalid field identity; locate by tag again");
+      }
+    } else {
+      doc = data.document(id);
+      if (!doc || doc.version !== version) throw Error("Source version changed or unavailable");
+    }
+  }
+  if (tag !== undefined) {
+    const matches = entries.filter((e) => e.ordinal === tag);
+    if (!Number.isSafeInteger(tag) || tag <= 0 || matches.length !== 1)
+      throw Error("Unknown or ambiguous tag; search again");
+    id = "entry:" + matches[0].entryId;
+    doc = data.document(id);
+    if (!doc) throw Error("Source no longer available; search again");
+    if (key !== undefined) {
+      const field = originalField(entries, tag, key);
+      const fieldId = "field:" + Buffer.from(JSON.stringify([tag, key])).toString("base64url");
+      const fixed = hash(JSON.stringify([sourceScope, id, doc.version, field.source, key]));
+      if (input.id !== undefined && (fieldId !== input.id || fixed !== version))
+        throw Error("Field version changed; search again");
+      const offset = input.offset ?? 0;
+      if (splits(field.text, offset)) throw Error("Expansion offset splits a Unicode code point");
+      return readPage(
+        { ...input, id: fieldId, version: fixed, scope: data.scope },
+        field.text.slice(offset, offset + 24001),
+        field.text.length,
+        opts,
+      );
+    }
+    version = doc.version;
+  }
+  if (!doc || !id || !version) throw Error("Invalid source; search again");
+  const offset = input.offset ?? 0;
+  if (splits(doc.text, offset)) throw Error("Expansion offset splits a Unicode code point");
+  return readPage({ ...input, id, version, scope: data.scope },
+    doc.text.slice(offset, offset + 24001), doc.text.length, opts);
+}
+
 export function createContextReader(
   index: ContextIndex,
-  data: ContextSnapshot,
+  data: ContextSnapshot & { sourceRefLimit?: number },
   entries: readonly ToolEntry[],
   countText?: ReadOptions["countText"],
   sourceScope = data.scope,
 ) {
   const metadata = new Map(data.documents.map((d) => [d.id, d]));
+  const limit = data.sourceRefLimit;
+  if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 2))
+    throw Error("Source preview must include both endpoints");
   const opts: ReadOptions = {
     countText,
-    enrich: (hit) => ({
-      resident: metadata.get(hit.id)?.resident ?? hit.resident,
-      sourceStatus: metadata.get(hit.id)?.sourceStatus,
-      sourceRefs: hit.sourceEntryIds.flatMap((entryId) => {
-        const raw = metadata.get("entry:" + entryId);
-        return raw ? [{ entryId, id: raw.id, version: raw.version }] : [];
-      }),
-    }),
+    enrich(hit) {
+      const ids = hit.sourceEntryIds;
+      // Limit provenance before measuring the page and forming source groups.
+      const shown = limit !== undefined && ids.length > limit
+        ? [...ids.slice(0, Math.ceil(limit / 2)), ...ids.slice(-Math.floor(limit / 2))] : ids;
+      return {
+        resident: metadata.get(hit.id)?.resident ?? hit.resident,
+        sourceStatus: metadata.get(hit.id)?.sourceStatus,
+        ...(shown === ids ? {} : { sourceCount: ids.length, sourceEntryIds: shown }),
+        sourceRefs: shown.flatMap((entryId) => {
+          const raw = metadata.get("entry:" + entryId);
+          return raw ? [{ entryId, id: raw.id, version: raw.version }] : [];
+        }),
+      };
+    },
   };
   function expand(input: ContextRead) {
-    let { id, version, tag, key } = input;
-    if (tag !== undefined) {
-      if (id !== undefined || version !== undefined) throw Error("Use tag or id + version, not both");
-    } else {
-      if (typeof id !== "string" || typeof version !== "string" || key !== undefined)
-        throw Error("Supply id + version or a current tag");
-      if (id.startsWith("field:")) {
-        try {
-          if (id.length > 8192) throw Error();
-          [tag, key] = JSON.parse(Buffer.from(id.slice(6), "base64url").toString());
-          if (typeof key !== "string" || typeof tag !== "number") throw Error();
-        } catch {
-          throw Error("Invalid field identity; locate by tag again");
-        }
-      } else if (metadata.get(id)?.version !== version) throw Error("Source version changed or unavailable");
-    }
-    if (tag !== undefined) {
-      const matches = entries.filter((e) => e.ordinal === tag);
-      if (!Number.isSafeInteger(tag) || tag <= 0 || matches.length !== 1)
-        throw Error("Unknown or ambiguous tag; search again");
-      const doc = metadata.get("entry:" + matches[0].entryId);
-      if (!doc) throw Error("Source no longer available; search again");
-      if (key !== undefined) {
-        const field = originalField(entries, tag, key);
-        const fieldId = "field:" + Buffer.from(JSON.stringify([tag, key])).toString("base64url");
-        const fixed = hash(JSON.stringify([sourceScope, doc.id, doc.version, field.source, key]));
-        if (id !== undefined && (fieldId !== id || fixed !== version))
-          throw Error("Field version changed; search again");
-        const offset = input.offset ?? 0;
-        if (splits(field.text, offset)) throw Error("Expansion offset splits a Unicode code point");
-        return readPage(
-          { ...input, id: fieldId, version: fixed, scope: data.scope },
-          field.text.slice(offset, offset + 24001),
-          field.text.length,
-          opts,
-        );
-      }
-      id = doc.id;
-      version = doc.version;
-    }
-    if (!id || !version) throw Error("Invalid source; search again");
-    return index.expand({ ...input, id, version, scope: data.scope }, opts);
+    return expandContext(input, { scope: data.scope, sourceScope, entries, document: id => metadata.get(id) }, countText);
   }
   function search(input: Omit<ContextSearch, "scope">) {
     return index.search({ ...input, scope: data.scope }, { ...opts, callingDocument: activeSearch(entries) });

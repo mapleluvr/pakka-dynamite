@@ -12,6 +12,46 @@ export type PressureReview = {
 
 const valid = (n: number | undefined): n is number => n !== undefined && Number.isSafeInteger(n) && n >= 0;
 
+/** Optional cleanup intent. The host supplies its effective trigger and
+ * actual net projection; this does not grant permission to apply changes. */
+export type CleanupRange = {
+  trigger: number;
+  goal: number;
+  headroom: number;
+  prepare: number;
+  critical: number;
+};
+
+export function cleanupRange(trigger?: number, goalPercent?: number): CleanupRange | undefined {
+  if (!valid(trigger) || trigger < 3) return;
+  if (goalPercent !== undefined && (!valid(goalPercent) || goalPercent < 1 || goalPercent >= 100)) return;
+  const goal = goalPercent === undefined
+    ? trigger - Math.max(Math.ceil(trigger / 4), Math.min(125000, Math.floor(trigger * 0.4)))
+    : Math.floor(trigger * goalPercent / 100);
+  if (!goal || goal >= trigger) return;
+  const headroom = trigger - goal;
+  // Leave time to review before application. Bound the lead on small working ranges.
+  const prepare = trigger - Math.min(34000, Math.floor(headroom * 0.34));
+  const critical = trigger - Math.min(18000, Math.floor(headroom * 0.18));
+  return { trigger, goal, headroom, prepare, critical };
+}
+
+export type CleanupReview = CleanupRange & {
+  phase: "normal" | "prepare" | "critical";
+  current: number;
+  ready: number;
+  remaining: number;
+};
+
+/** At the trigger (or now if already above it), assuming the ready batch is unchanged. */
+export function cleanupReview(range: CleanupRange | undefined, current: number | undefined, ready: number): CleanupReview | undefined {
+  if (!range || !valid(current) || !Number.isSafeInteger(ready)) return;
+  const phase = current >= range.critical ? "critical" : current >= range.prepare ? "prepare" : "normal";
+  const remaining = Math.max(0, Math.max(current, range.trigger) - range.goal - ready);
+  if (!valid(remaining)) return;
+  return { ...range, phase, current, ready, remaining };
+}
+
 const FORECAST_STEPS = 5;
 const reliefMargin = (target: number) => Math.min(1024, Math.floor(target / 100));
 
