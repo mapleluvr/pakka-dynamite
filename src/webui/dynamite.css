@@ -394,6 +394,8 @@
   color: var(--dyn-text);
 }
 .dyn-nav-item[aria-current="page"] {
+  border-inline-start: 3px solid currentColor;
+  padding-inline-start: 9px;
   background: var(--dyn-muted-bg);
   color: var(--dyn-text);
   font-weight: 620;
@@ -469,7 +471,13 @@
 .dyn-tab-btn[aria-selected="true"] {
   color: var(--dyn-text);
   font-weight: 630;
-  border-bottom-color: var(--dyn-accent-text);
+  border-bottom-color: currentColor;
+}
+@media (forced-colors: active) {
+  .dyn-tab-btn:not([aria-selected="true"]) {
+    border-bottom: 0;
+    padding-bottom: 2px;
+  }
 }
 
 .dyn-main {
@@ -1214,11 +1222,18 @@
   justify-content: flex-end;
   gap: 8px;
 }
-.dyn-input-sm {
-  width: 124px;
-}
+.dyn-input-sm,
 .dyn-input-xs {
-  width: 88px;
+  width: 140px;
+  max-width: 100%;
+}
+.dyn-field-ctrl:has(.dyn-input-xs) {
+  align-items: flex-start;
+  flex-basis: min(100%, 436px);
+}
+.dyn-policy-errors {
+  color: var(--dyn-err);
+  overflow-wrap: anywhere;
 }
 .dyn-mode-cards {
   display: grid;
@@ -1660,6 +1675,9 @@
   cursor: pointer;
   min-height: 44px;
   padding: 8px 0;
+}
+.dyn-root .dynamite-callout {
+  border: 1px solid var(--dyn-sub);
 }
 .dynamite-callout {
   padding: 16px 18px;

@@ -324,8 +324,10 @@ export function diffSettings(
   baseHistory: HistorianConfiguration | null,
   nextConfig: DynamiteConfig,
   nextHistory: HistorianConfiguration | null,
+  invalid: readonly string[] = [],
 ): FieldDiffRow[] {
   const rows: FieldDiffRow[] = [];
+  const incomplete = new Set(invalid.map(key => key.startsWith("protectedTail.") ? "protectedTail" : key));
   const configKeys: (keyof DynamiteConfig)[] = [
     "enabled",
     "applicationMode",
@@ -350,25 +352,25 @@ export function diffSettings(
   for (const key of configKeys) {
     const a = baseConfig[key];
     const b = nextConfig[key];
-    if (JSON.stringify(a ?? null) !== JSON.stringify(b ?? null)) {
+    if (incomplete.has(key) || JSON.stringify(a ?? null) !== JSON.stringify(b ?? null)) {
       rows.push({
         key,
         label: FIELD_LABELS[key] ?? key,
         before: fmtValue(key, a),
-        after: fmtValue(key, b),
+        after: incomplete.has(key) ? "待修正" : fmtValue(key, b),
       });
     }
   }
   for (const field of ["modelKey", "maxCalls", "maxAttempts"] as const) {
     const a = baseHistory?.[field] ?? null;
     const b = nextHistory?.[field] ?? null;
-    if (a !== b) {
-      const k = `history.${field}`;
+    const k = `history.${field}`;
+    if (incomplete.has(k) || a !== b) {
       rows.push({
         key: k,
         label: FIELD_LABELS[k] ?? k,
         before: fmtValue(k, a),
-        after: fmtValue(k, b),
+        after: incomplete.has(k) ? "待修正" : fmtValue(k, b),
       });
     }
   }
