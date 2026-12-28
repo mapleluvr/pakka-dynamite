@@ -137,11 +137,11 @@ for (const cap of [64, 128])
 			service.configure({ autoCompress: false });
 			await next(host, user, "AFTER-SUMMARY");
 			assert.match(wireText(f.requests.at(-1)), /\[Compaction:1\]/);
-			// The first user precedes Durable's positional system checkpoint. The
-			// compressed range is after it; that boundary's partial step stays raw.
-			assert.match(wireText(f.requests.at(-1)), /SOURCE-1/);
+			// The initial checkpoint precedes the first user. Only the protected
+			// turn remains verbatim alongside the summary and latest input.
+			assert.match(wireText(f.requests.at(-1)), /SOURCE-4/);
 			assert.match(wireText(f.requests.at(-1)), /LEADING-SYSTEM/);
-			assert.doesNotMatch(wireText(f.requests.at(-1)), /SOURCE-2|SOURCE-3/);
+			assert.doesNotMatch(wireText(f.requests.at(-1)), /SOURCE-1|SOURCE-2|SOURCE-3/);
 			assert.equal(binding.audit().length, 1);
 			assert.equal(binding.audit()[0].maxOutputTokens, cap);
 			assert.equal(binding.audit()[0].usage.cost, null);
@@ -167,8 +167,8 @@ test("summary reduction omits checked range without resurrecting source", async 
 		await service.reduce("Compaction:1");
 		await service.flush();
 		await next(host, user, "OMITTED-NEXT");
-		assert.doesNotMatch(wireText(f.requests.at(-1)), /Compaction:1|SOURCE-2|SOURCE-3|source decisions/);
-		assert.match(wireText(f.requests.at(-1)), /SOURCE-1/);
+		assert.doesNotMatch(wireText(f.requests.at(-1)), /Compaction:1|SOURCE-1|SOURCE-2|SOURCE-3|source decisions/);
+		assert.match(wireText(f.requests.at(-1)), /SOURCE-4/);
 		assert.match(await raw(host), /SOURCE-1/);
 	} finally {
 		service?.dispose();
@@ -211,9 +211,11 @@ test("ordered fallback retains exact target and previous-context framing", async
 		assert.equal(wireText(calls[0]), wireText(calls[1]));
 		assert.equal(wireText(calls[1]), wireText(calls[2]));
 		assert.ok(calls[3], JSON.stringify(notices));
-		assert.match(wireText(calls[3]), /previous-context.*context-only/s);
-		assert.match(wireText(calls[3]), /MAIN-ANSWER/);
-		assert.doesNotMatch(wireText(calls[3]), /SOURCE-1/);
+		const framed = calls[3].messages.at(-1).content;
+		assert.match(framed, /<previous-context.*context-only.*SOURCE-1.*<\/previous-context>/s);
+		const target = framed.slice(framed.indexOf("<compression-target"));
+		assert.match(target, /^<compression-target.*MAIN-ANSWER.*<\/compression-target>/s);
+		assert.doesNotMatch(target, /SOURCE-1|SOURCE-2/);
 		const runs = binding.readFrame().artifacts.records.filter((r) => r.type === "run");
 		assert.equal(runs[0].usageStatus, "unknown");
 		assert.deepEqual(
@@ -250,10 +252,12 @@ for (const change of ["edit", "ABA", "reload", "owner", "dispose", "configure", 
 				compressionFallbackModels: ["fallback"],
 				compressionMaxWindowTokens: 1,
 			});
+			// With a one-token window the first target is the first user only.
 			const frame = binding.readFrame(),
-				source = frame.projection.find((e) => e.messages.some((m) => m.role === "assistant")).sourceEntryId;
+				source = frame.projection.find((e) => e.messages.some((m) => m.role === "user")).sourceEntryId;
 			const pending = service.compress();
 			await entered.promise;
+			assert.match(wireText(summaryRequests(f)[0]), /SOURCE-1/);
 			if (change === "edit")
 				assert.equal(
 					(

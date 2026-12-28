@@ -21,7 +21,7 @@ import { contextDocuments } from "./context-documents.ts";
 import { coveredEntryIds, orderedReplacements, receiptHeader } from "./projection.ts";
 import { buildSnapshot, candidates, appliedCommittedBlocks, withHistoryCut, type Snapshot } from "./snapshot.ts";
 import { planCapacity } from "./core/capacity.ts";
-import { admit, ceiling, cleanupTrigger, sameRequest, type EncodedRequest } from "./admission.ts";
+import { admit, ceiling, cleanupTrigger, sameRequest } from "./admission.ts";
 import { historyView, readOriginal, type HistoryQuery, type HistorySource, type HistoryView } from "./history-cut.ts";
 import type { CompressionSubmission, CompressionReceipt } from "./context-change.ts";
 import { compressionWork, isCompressionWorkSchema, readCompressionWork } from "./work.ts";
@@ -630,8 +630,6 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 	let renderFeedback = createStepFeedback();
 	let feedbackRuntime: DynamiteRuntime | undefined;
 	type Apply = Extract<ProjectionPlan,{status:"apply"}>;
-	type Prepared = Apply & {fingerprint?:string; projectionReason?:string; adoption?:{transactionId:string;records:JsonValue[]}};
-	type Preview = (plan:ProjectionPlan)=>Promise<EncodedRequest>;
 	function ranges(result:ProjectionResult, snapshot:Snapshot) {
 		const summaries: SummaryRangeReplacement[] = result.summaryRanges.map((range) => {
 			const host = jobs.get(range.job);
@@ -663,7 +661,7 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 		}
 		return renderPatches(result, basisFrame);
 	}
-	const removeProjector = binding.installProjector(async (frame, signal, preview?:Preview): Promise<Prepared | Exclude<ProjectionPlan,Apply>> => {
+	const removeProjector = binding.installProjector(async (frame, signal, preview): Promise<ProjectionPlan> => {
 		const active = current().runtime;
 		const seen = new Map<unknown, ContextFrame>();
 		let first = true;
@@ -740,7 +738,7 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 				})) throw new Error("Projection changed while preparing display decisions");
 			basis = fresh.basis;
 		}
-		let plan:Prepared = {status:"apply",basis,...patches,replacements};
+		let plan:Apply = {status:"apply",basis,...patches,replacements};
 		if (preview) {
 			const live = () => {
 				signal?.throwIfAborted();

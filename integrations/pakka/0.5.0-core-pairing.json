@@ -1,0 +1,37 @@
+{
+  "schema": "pakka-dynamite.pairing.v1",
+  "status": "development-context-workbench",
+  "host": {
+    "package": "@pakka/agent",
+    "version": "0.7.0",
+    "sourceBase": "88f12e10ffa3589a086c7471c84e866776c79ce5",
+    "sourceRecord": "docs/verification/WEBUI.md",
+    "tarballSha256": "8c11a2f0846094f5f16f5baf840bae48ea663f02417bf0471224e8670957a79f",
+    "durableVersion": "1.7.0-pakka.1"
+  },
+  "strategy": {
+    "package": "@pakka/dynamite",
+    "version": "0.5.0",
+    "sourceBase": "257a8da2569a7b334ce3c38c0701e9091d4085be",
+    "sourceRecord": "docs/verification/context-workbench-2026-12-08.md"
+  },
+  "installedTests": 100,
+  "requiredSuites": [
+    "durable.test.mjs",
+    "durable-artifacts.test.mjs",
+    "durable-managed.test.mjs",
+    "durable-inference-boundary.test.mjs",
+    "durable-compresser-session.test.mjs",
+    "durable-persistence.test.mjs",
+    "durable-work.test.mjs",
+    "durable-retry.test.mjs",
+    "durable-native-recovery.test.mjs",
+    "pakka.test.mjs",
+    "pakka-boundaries.test.mjs",
+    "pakka-review.test.mjs",
+    "pakka-context.test.mjs",
+    "pakka-projection-safety.test.mjs",
+    "pakka-force-continuation.test.mjs",
+    "pakka-signed-prose.test.mjs"
+  ]
+}

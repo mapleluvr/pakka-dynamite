@@ -1,19 +1,19 @@
 {
   "schema": "pakka-dynamite.pairing.v1",
-  "status": "development-context-workbench",
+  "status": "development-core-workbench",
   "host": {
     "package": "@pakka/agent",
     "version": "0.7.0",
-    "sourceBase": "88f12e10ffa3589a086c7471c84e866776c79ce5",
-    "sourceRecord": "docs/verification/WEBUI.md",
-    "tarballSha256": "8c11a2f0846094f5f16f5baf840bae48ea663f02417bf0471224e8670957a79f",
-    "durableVersion": "1.7.0-pakka.1"
+    "sourceBase": "50807d248986ab215198a4b60f88fcfc85f4182c",
+    "sourceRecord": "docs/verification/DURABLE-1.12.0.md",
+    "tarballSha256": "ad0e34d80211debd8de944b224429ab8777cc16e196835336b70dd53269bc386",
+    "durableVersion": "1.12.0-pakka.1"
   },
   "strategy": {
     "package": "@pakka/dynamite",
     "version": "0.5.0",
-    "sourceBase": "257a8da2569a7b334ce3c38c0701e9091d4085be",
-    "sourceRecord": "docs/verification/context-workbench-2026-12-08.md"
+    "sourceBase": "5da671c04becfad1143b453cad115f410496dd33",
+    "sourceRecord": "docs/verification/integration-2026-12-28.md"
   },
   "installedTests": 100,
   "requiredSuites": [

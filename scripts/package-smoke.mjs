@@ -72,13 +72,14 @@ writeFileSync(join(consumer,"dependency-tree.json"),JSON.stringify(tree,null,2))
 // layouts must not silently change this fixed archive's acceptance input.
 assert.match(pairing.host.sourceBase, /^[a-f0-9]{40}$/);
 const hostSmokeSources = [];
-for (const [source,target] of [["scripts/consumer-smoke.mjs","host-smoke.mjs"],["scripts/consumer-native-storage.mjs","consumer-native-storage.mjs"]]) {
+for (const target of ["smoke.mjs", "native-storage.mjs"]) {
+ const source = `consumer/${target}`;
  const result=spawnSync("git",["-C",hostRoot,"show",pairing.host.sourceBase+":"+source],{env,encoding:"utf8",maxBuffer:1024*1024});
  assert.equal(result.status,0,"Missing pinned host consumer: "+source+"\n"+result.stderr);
  writeFileSync(join(consumer,target),result.stdout);
  hostSmokeSources.push({source,base:pairing.host.sourceBase,sha256:createHash("sha256").update(result.stdout).digest("hex")});
 }
-run("host-smoke", ["--experimental-import-meta-resolve", "host-smoke.mjs"], consumer);
+run("host-smoke", ["--experimental-import-meta-resolve", "smoke.mjs"], consumer);
 // Copy unchanged behavior tests; rewrite ONLY their public imports to compiled exports.
 mkdirSync(join(consumer, "tests", "helpers"), { recursive: true });
 const integrationTests = readdirSync(join(root, "tests")).filter(name => /^(pakka|durable).*\.test\.mjs$/.test(name));
@@ -113,14 +114,18 @@ function counts(output) {
  assert.equal(result.tests,pairing.installedTests,"Installed compatibility matrix changed; update its pairing explicitly"); assert.equal(result.tests,result.pass); for(const key of ["fail","skipped","cancelled","todo"]) assert.equal(result[key],0);
  return result;
 }
-const cohort = ["pi-coding-agent", "pi-ai", "pi-agent-core", "pi-tui", "chord", "pi-codemode", "pi-mcp", "pi-telemetry","pi-durable"].map(name => "@earendil-works/" + name);
+const cohort = ["pi-coding-agent", "pi-ai", "pi-agent-core", "pi-tui", "chord", "pi-codemode", "pi-mcp", "pi-images", "pi-schema", "pi-telemetry","pi-durable"].map(name => "@earendil-works/" + name);
 const inventory = Object.fromEntries(cohort.map(name => [name, []]));
+const cohortVersion = pairing.host.durableVersion.split("-")[0];
+const expectedVersions = new Map(["pi-ai", "chord", "pi-schema", "pi-telemetry", "pi-codemode"].map(name =>
+ ["@earendil-works/" + name, cohortVersion]));
+expectedVersions.set("@earendil-works/pi-durable", pairing.host.durableVersion);
+expectedVersions.set("@earendil-works/pi-images", "0.1.1");
 function walk(node) { for (const [name, child] of Object.entries(node.dependencies ?? {})) { if (inventory[name]) inventory[name].push(child.version); walk(child); } }
 walk(tree); for (const name of cohort) {
  inventory[name] = [...new Set(inventory[name])];
- const present=["pi-ai","chord","pi-telemetry","pi-codemode","pi-durable"].some(part=>name.endsWith("/"+part));
- const cohortVersion=pairing.host.durableVersion.split("-")[0];
- assert.deepEqual(inventory[name],present?[name.endsWith("/pi-durable")?pairing.host.durableVersion:cohortVersion]:[],"Unexpected production dependency: "+name);
+ const version = expectedVersions.get(name);
+ assert.deepEqual(inventory[name],version ? [version] : [], "Unexpected production dependency: "+name);
 }
 function beneath(base, path) { const difference = relative(base, path); return !difference.startsWith("..") && !isAbsolute(difference); }
 const lock = JSON.parse(readFileSync(join(consumer, "package-lock.json"), "utf8"));

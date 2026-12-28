@@ -146,10 +146,12 @@ for (const cap of [64, 128]) {
 			const before = await readConversationText(host.view().sessionFile, host.view().conversationId);
 
 			const sourceFrame = binding.readFrame();
-			const firstSource = sourceFrame.projection.find((entry) =>
-				wireText({ messages: entry.messages }).includes("SOURCE-1"),
-			).sourceEntryId;
-			const checkpoint = sourceFrame.projection.find((entry) => entry.boundary === "system").sourceEntryId;
+			const [checkpoint, ...turns] = sourceFrame.projection;
+			assert.equal(checkpoint.boundary, "system");
+			assert.deepEqual(turns.map((entry) => entry.messages.map((m) => m.role)), [
+				["user"], ["assistant"], ["user"], ["assistant"],
+				["user"], ["assistant"], ["user"], ["assistant"],
+			]);
 			await service.compress();
 			assert.deepEqual(
 				f.requests
@@ -165,15 +167,17 @@ for (const cap of [64, 128]) {
 			await next(host, user, "SUMMARY-NEXT");
 			assert.match(wireText(f.requests.at(-1)), /Compaction:1/);
 			assert.match(wireText(f.requests.at(-1)), /Preserve source decisions/);
-			// Native Durable persists the initial system checkpoint after the first
-			// user. Compression cannot cross that boundary or claim its partial step.
+			// Durable 1.12 starts with the system checkpoint. Three complete turns fit
+			// between it and the protected tail; only those turns may be replaced.
 			const block = binding.readFrame().artifacts.records.find((record) => record.type === "block");
-			assert.ok(block?.originalBlockIds.length > 0);
-			assert.equal(block.originalBlockIds.includes(firstSource), false);
-			assert.equal(block.originalBlockIds.includes(checkpoint), false);
-			assert.match(wireText(f.requests.at(-1)), /SOURCE-1/);
-			assert.match(wireText(f.requests.at(-1)), /LEADING-SYSTEM/);
-			assert.doesNotMatch(wireText(f.requests.at(-1)), /SOURCE-2|SOURCE-3/);
+			assert.deepEqual(block.originalBlockIds, turns.slice(0, 6).map((entry) => entry.sourceEntryId));
+			const prompt = wireText(f.requests.find((request) => request.model === "summary-local"));
+			for (const key of ["SOURCE-1", "SOURCE-2", "SOURCE-3"]) assert.ok(prompt.includes(key));
+			assert.doesNotMatch(prompt, /LEADING-SYSTEM|SOURCE-4/);
+			const sent = wireText(f.requests.at(-1));
+			assert.match(sent, /LEADING-SYSTEM/);
+			assert.match(sent, /SOURCE-4/);
+			assert.doesNotMatch(sent, /SOURCE-1|SOURCE-2|SOURCE-3/);
 			assert.match(
 				await readConversationText(host.view().sessionFile, host.view().conversationId),
 				/SOURCE-1|SOURCE-2|SOURCE-3/,

@@ -1,5 +1,9 @@
 # 上下文工作台 refactor：形成依据
 
+## 2026-12-28：在同版号 Agent 上换配工作台
+
+Core 与答复编号曾在 [Durable 1.7 配套](../../integrations/pakka/0.5.0-core-pairing.json) 验证。新版 Agent 仍为 0.7.0，bundled Durable、模型依赖、WebUI 宿主和安装探针已变化。按[开发配对](../../integrations/pakka/pairing.json)选定实物，安装验收从相同源码基线读取两个 consumer 脚本，保留原生存储 helper 的相对导入，同时检查 `pi-schema` 版本。WebUI 插件直接装到对应 SDK 与宿主端口；Pakka 的产品归档由其重新选择和核验。重开须以原记录版本和本次权限复核派生内容，不能凭 npm 版本推定兼容或重发请求。见[集成验证](../verification/integration-2026-12-28.md)。
+
 ## 2026-12-27：把答复编号移出 Assistant
 
 Pakka 的原生回放曾给普通答复加开头编号，并在纯调用旁增加只有编号的 text，重开后也会重复形成这种示例。沿用 Pi 已验证的行为，把答复识别、配对位置、承接顺序与纠偏规则放入 [Core](../../src/core/ordinal.ts)。Pi 继续维护投递记录和 wire 裁切；Pakka 通过内容补丁与宿主检查的范围实现投影。一次复核发现移出旧载体后，答复地址会转挂到更晚的输入。将来源与载体绑定纳入现有分支前缀记录，重开只重建仍有依据的提示。原始引文仍可回读。见[纯调用与重开](../../tests/pair-http.test.mjs)、[签名正文与移出](../../tests/pakka-signed-prose.test.mjs)。
