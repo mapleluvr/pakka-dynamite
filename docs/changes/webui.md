@@ -24,4 +24,10 @@ Pocket/Catalog 与直接 Host Client 的输入证据不同：前者可以没有 
 
 决策与身份回归见 `tests/webui-primary.test.mjs`。联调从原对话对照发送、明确停点、断线、撤权和重开，按原工具结果、实际 HTTP、服务回执和页面查回交叉验证。
 
+## 2026-12-28 · 在当前工作台辨认分区并修正设置
+
+#10 的旧导航选择器已退出页面，#11 的旧表单已由 Astryx 编辑器接替。横排与设置已有底线或下划线，宽屏侧轨补前缘线，强制颜色下只保留选中项的底线。工作提示沿用当前主题文字色描边。
+
+数字控件已有标签，但逐键拦截使空值回跳，截断小数、联动提高记史预算都可能偏离用户原意。将输入文本与可提交值分开，复用保存契约的范围；两入口共用错误描述、首错定位与预览标识。未确认的保存仍按原请求核对。测试用渲染后的控件及保存契约检查关联，见 [回归](../../tests/webui-accessibility.test.mjs) 与 [核对记录](../verification/workbench-a11y-2026-12-28.md)。
+
 预期见 [state](../state/webui.md)。配对 Pakka 的形成与验证任务位于其 `openspec/changes/add-conversation-usage-plugin/`。实际基线 d=1d4d27c、p=88f12e1、w=23b5f8b；固定验证结果和开发配对更正见[交付核对](../verification/WEBUI.md)。

@@ -14,6 +14,8 @@ WebUI 声明采用 UI API 2（`react19-astryx0.7.15`），填写用途、发布�
 
 页面控件统一使用宿主共享 Astryx 0.7.15 组件（`Switch`、`Selector`、`TextInput`、`TextArea`、`Dialog`），以 Astryx `Dialog` 替代原生 `window.confirm`。本机编辑草稿与待核对 `requestId` 保存在 `sessionStorage`（按 `personId + sessionId + conversationId` 隔离，不存凭据/令牌）；未知结果锁定重复写入并执行有界退避只读核对（`0.8 / 1.6 / 3.2 / 6.4s`，30s 上限），版本冲突提供含 `history` 在内的结构化字段 Diff 表。上下文策略页分别配置后台生成、普通应用模式、可选 Force 比例与整理提示；空 Force 值表示未启用。产品装配提供按原 invocation scope 路由的四个上下文工具（默认 `default` profile，支持 `options.profiles`）与被动阈值提示。settled 整理另需 `materialState`；由这类提示主动发起后续 turn 还需 `sidekickDelivery`；拆权来源回读可传入可选 `options.checkEvidence`。
 
+当前工作台分区在侧轨用前缘线、在横排用底线标识。设置与工作台共用策略编辑器：数值与压缩指令有可访问名称、范围或填写要求，错误文本与对应输入关联。中间输入保留在本人、原对话的草稿中；切换单位、关闭 Force 或移除记史配置时清掉对应旧值。单窗上限不得低于目标窗口，总尝试上限不得低于单批调用；用户自行调整预算。提交时若有错误，列出待修正项、展开相应分区并聚焦首错。通过检查后才进入需确认的动作或发起版本条件保存；已发送的原请求独立核对。
+
 独立重试从原材料重新生成；连续纠错依赖宿主显式提供的 Compresser Session。两种方式均可提供结构化产物。页面显示真实装配模式。
 
 History Book 独立于 Memo，配置记史模型与现有 Historian 预算后，可从后续产物启用、暂停或关闭。关闭保留已发表 Book。模型配置使用公开 Runtime 模型服务，插件不取得 API key 或原生 registry。

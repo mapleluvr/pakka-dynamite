@@ -10,11 +10,11 @@ export const str = (maxLength = 256): Schema => ({ type: "string", maxLength });
 export const num = (
   maximum = Number.MAX_SAFE_INTEGER,
   minimum = 0,
-): Schema => ({ type: "number", minimum, maximum });
+) => ({ type: "number", minimum, maximum } as const);
 export const integer = (
   maximum = Number.MAX_SAFE_INTEGER,
   minimum = 0,
-): Schema => ({ type: "integer", minimum, maximum });
+) => ({ type: "integer", minimum, maximum } as const);
 export const bool: Schema = { type: "boolean" };
 export const nullable = (schema: Schema): Schema => ({
   anyOf: [{ type: "null" }, schema],
@@ -43,12 +43,23 @@ export const targetSchema = object({
   profile: str(),
 });
 export const modeEnum: Schema = { enum: ["only-force-push", "automatic"] };
+// The editor describes and checks the exact ranges accepted on the wire.
+export const policyRanges = {
+  force: num(99.999, 80.001),
+  percentage: num(80, 0.0001),
+  steps: integer(Number.MAX_SAFE_INTEGER, 2),
+  positive: integer(Number.MAX_SAFE_INTEGER, 1),
+  nonNegative: integer(),
+  attempts: integer(128, 1),
+  calls: integer(32, 1),
+};
+export const instructionLimit = 16384;
 const thresholdSchema: Schema = {
   anyOf: [
-    object({ mode: { enum: ["percentage"] }, percentage: num(80, 0.0001) }),
+    object({ mode: { enum: ["percentage"] }, percentage: policyRanges.percentage }),
     object({
       mode: { enum: ["tokens"] },
-      tokens: integer(Number.MAX_SAFE_INTEGER, 1),
+      tokens: policyRanges.positive,
     }),
   ],
 };
@@ -56,21 +67,21 @@ const configFields = {
   enabled: bool,
   autoCompress: bool,
   applicationMode: modeEnum,
-  forceThresholdPercentage: nullable(num(99.999, 80.001)),
+  forceThresholdPercentage: nullable(policyRanges.force),
   sidekick: bool,
   threshold: thresholdSchema,
   protectedTail: object({
-    steps: integer(Number.MAX_SAFE_INTEGER, 2),
-    tokens: integer(Number.MAX_SAFE_INTEGER, 1),
+    steps: policyRanges.steps,
+    tokens: policyRanges.positive,
   }),
-  queueThresholdTokens: integer(Number.MAX_SAFE_INTEGER, 1),
-  compressionWindowTokens: integer(Number.MAX_SAFE_INTEGER, 1),
-  compressionMaxWindowTokens: integer(Number.MAX_SAFE_INTEGER, 1),
-  compressionMaxOutputTokens: integer(),
+  queueThresholdTokens: policyRanges.positive,
+  compressionWindowTokens: policyRanges.positive,
+  compressionMaxWindowTokens: policyRanges.positive,
+  compressionMaxOutputTokens: policyRanges.nonNegative,
   compressionFormat: { enum: ["text", "tool"] } as Schema,
-  compressionInstructions: str(16384),
-  compressionContextSteps: integer(),
-  compressionAttemptsPerModel: integer(128, 1),
+  compressionInstructions: str(instructionLimit),
+  compressionContextSteps: policyRanges.nonNegative,
+  compressionAttemptsPerModel: policyRanges.attempts,
   compressionFallbackModels: array(str(), 16),
   compressionFallbackToSessionModel: bool,
   compressionThinkingLevel: {
@@ -87,8 +98,8 @@ export const configSchema = object(
 export const historyConfigSchema = nullable(
   object({
     modelKey: str(),
-    maxCalls: integer(32, 1),
-    maxAttempts: integer(Number.MAX_SAFE_INTEGER, 1),
+    maxCalls: policyRanges.calls,
+    maxAttempts: policyRanges.positive,
   }),
 );
 export const saveSchema = object({

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { inspectPolicy, readPolicyInputs, type PolicyInputs, type PolicyKey } from "./policyFields.ts";
 import type { UiViewProps } from "@pakka/webui-sdk";
 import type { ExtensionServiceBinding } from "@pakka/client/extensions";
 import {
@@ -71,14 +72,18 @@ export function useConversationWork({ ui, bindings }: Props, onChange: () => voi
   const [stale, setStale] = useState(false);
   const [stored, setStored] = useState<DynamiteSettingsReceipt | null>(null);
   const [view, setView] = useState<DynamiteWorkbenchView | null>(null),
-    [draft, setDraft] = useState<DynamiteConfig | null>(null),
+    [base, setDraft] = useState<DynamiteConfig | null>(null),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [message, setMessage] = useState(""),
     [pending, setPending] = useState<Pending | null>(null),
     [conflict, setConflict] = useState<DynamiteWorkbenchView | null>(null),
     [query, setQuery] = useState("");
-  const [history, setHistory] = useState<HistorianConfiguration | null>(null);
+  const [book, setBook] = useState<HistorianConfiguration | null>(null);
+  const [inputs, setInputs] = useState<PolicyInputs>({});
+  const policy = useMemo(() => base && inspectPolicy(base, book, inputs), [base, book, inputs]);
+  const draft = policy?.config ?? null;
+  const history = policy?.history ?? null;
   const version = useRef(0);
   const lifetime = useRef<AbortController | null>(null);
   function signal() {
@@ -107,7 +112,8 @@ export function useConversationWork({ ui, bindings }: Props, onChange: () => voi
         const current = await read();
         if (c.signal.aborted) return;
         setView(current);
-        setHistory(current.history);
+        setBook(current.history);
+        setInputs({});
         version.current = current.version;
         let restored: DynamiteConfig | null = null;
         try {
@@ -134,7 +140,8 @@ export function useConversationWork({ ui, bindings }: Props, onChange: () => voi
           if (raw?.config) {
             restored = readConfig(raw.config);
             if (Object.hasOwn(raw, "history"))
-              setHistory(readHistory(raw.history));
+              setBook(readHistory(raw.history));
+            if (!raw.pending) setInputs(readPolicyInputs(raw.inputs));
             if (Number.isSafeInteger(raw.version)) version.current = raw.version;
             if (!raw.pending && raw.version !== current.version) setConflict(current);
           }
@@ -198,13 +205,20 @@ export function useConversationWork({ ui, bindings }: Props, onChange: () => voi
     if (!draft || !key || !target) return;
     try {
       if (!request && !conflict && !dirty) sessionStorage.removeItem(key);
-      else sessionStorage.setItem(key, JSON.stringify({ config: draft, history, version: version.current, pending: request }));
+      else {
+        // An in-progress edit may be blank or malformed. Keep its text outside
+        // the decoded snapshot. A sent request always owns the exact typed values.
+        const local = request
+          ? { config: request.config, history: request.history }
+          : { config: base, history: book, inputs };
+        sessionStorage.setItem(key, JSON.stringify({ ...local, version: version.current, pending: request }));
+      }
       sessionStorage.removeItem(draftStorageKey(bindings.personId, target));
     } catch {
       setMessage("本机编辑副本未能保存；离开页面前请核对结果");
     }
   }
-  useEffect(() => cacheDraft(pending), [draft, history, pending, key, conflict]);
+  useEffect(() => cacheDraft(pending), [base, book, inputs, pending, key, conflict]);
   useEffect(() => {
     if (!view) return;
     let active = true;
@@ -234,22 +248,38 @@ export function useConversationWork({ ui, bindings }: Props, onChange: () => voi
   const dirty =
       !!draft &&
       !!view &&
-      (JSON.stringify(draft) !== JSON.stringify(view.config) ||
+      (!!policy?.invalid.length ||
+        JSON.stringify(draft) !== JSON.stringify(view.config) ||
         JSON.stringify(history) !== JSON.stringify(view.history)),
     editable = !!view?.available && !!view?.canConfigure && !busy && !pending && !stale;
+  function editInput(key: PolicyKey, value: string) {
+    if (!editable || !base) return;
+    setInputs(previous => ({ ...previous, [key]: value }));
+    setMessage("");
+  }
+  function setHistory(value: HistorianConfiguration | null) {
+    if (!editable) return;
+    if (!value) setInputs(({ "history.maxCalls": _calls, "history.maxAttempts": _attempts, ...rest }) => rest);
+    setBook(value);
+    setMessage("");
+  }
   function change<K extends keyof DynamiteConfig>(
     key: K,
     value: DynamiteConfig[K],
   ) {
-    if (!editable || !draft) return;
-    setDraft({ ...draft, [key]: value });
+    if (!editable || !base) return;
+    if (key === "threshold" || key === "forceThresholdPercentage") {
+      setInputs(({ [key]: _previous, ...rest }) => rest);
+    }
+    setDraft({ ...base, [key]: value });
     setMessage("");
   }
   function accept(current: DynamiteWorkbenchView) {
     setView(current);
     version.current = current.version;
     setDraft(current.config);
-    setHistory(current.history);
+    setBook(current.history);
+    setInputs({});
     setPending(null);
     setStored(null);
     setConflict(null);
@@ -288,7 +318,7 @@ export function useConversationWork({ ui, bindings }: Props, onChange: () => voi
 
   async function save() {
     if (!target || !view || !draft || !dirty || pending) return;
-    if (!editable || conflict) return;
+    if (!editable || conflict || !policy || policy.invalid.length) return;
     const request = {
       target,
       requestId: crypto.randomUUID(),
@@ -305,7 +335,7 @@ export function useConversationWork({ ui, bindings }: Props, onChange: () => voi
           config: request.config, history: request.history, expectedVersion: request.expectedVersion,
         }));
       } catch {
-        throw new SaveRefused("请检查数值范围和必填项");
+        throw new SaveRefused("配置与当前保存格式不匹配，未发送。请核对版本与本地草稿。");
       }
       cacheDraft(request);
       setPending(request);
@@ -443,7 +473,7 @@ export function useConversationWork({ ui, bindings }: Props, onChange: () => voi
   }, [pending, busy, stored, bindings]);
 
   return {
-    view, draft, history, pending, conflict, stored, dirty, busy, error, message, stale,
+    view, draft, history, policy, editInput, pending, conflict, stored, dirty, busy, error, message, stale,
     editable, query, setQuery, change, setHistory, setMessage, save, reconcile, refresh,
     canRun, action, unconfirmed, lastFlush, version: version.current,
     undo() {

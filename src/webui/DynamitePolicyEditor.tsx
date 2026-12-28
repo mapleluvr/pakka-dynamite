@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useRef, useState, useMemo } from "react";
+import type { PolicyKey } from "./policyFields.ts";
 import { Dialog } from "@astryxdesign/core/Dialog";
 import { Selector } from "@astryxdesign/core/Selector";
 import { Switch } from "@astryxdesign/core/Switch";
@@ -24,14 +25,45 @@ export function DynamitePolicyEditor({ work }: { work: ConversationWork }) {
   const { pending, conflict, busy: saving, busy: checking, busy: busyAction,
     change: updateField, setHistory: setHistoryDraft, history: historyDraft, editable, dirty,
     query: modelQuery, setQuery: setModelQuery, save: commitSave, undo: undoDraft, version: baseVersion,
-    error: err, message: statusMsg, setMessage: setStatusMsg, reconcile: manualReconcile,
+    error: err, message: statusMsg, reconcile: manualReconcile,
     action: onRunAction } = work;
   const draft = work.draft!, view = work.view!;
   const { models, modelsTruncated } = view;
   const [confirmAutoCompress, setConfirmAutoCompress] = useState(false);
-  const draftDiffs = diffSettings(view.config, view.history, draft, historyDraft);
+  const editor = useRef<HTMLDivElement>(null);
+  const [submitted, setSubmitted] = useState(false);
+  function discard() {
+    setSubmitted(false);
+    undoDraft();
+  }
+  const policy = work.policy!;
+  const draftDiffs = diffSettings(view.config, view.history, draft, historyDraft, policy.invalid);
+  function numberField(key: PolicyKey) {
+    return (
+      <TextInput
+        {...policy.props(key)}
+        isLabelHidden={key === "threshold" || key === "forceThresholdPercentage"}
+        isDisabled={!editable}
+        inputMode={key === "forceThresholdPercentage" || (key === "threshold" && draft.threshold.mode === "percentage")
+          ? "decimal" : "numeric"}
+        onChange={raw => work.editInput(key, raw)}
+      />
+    );
+  }
   function requestSave() {
-    if (!editable || !dirty) return;
+    if (!editable || !dirty || conflict) return;
+    if (policy.invalid.length) {
+      setSubmitted(true);
+      // Only open sections in this editor. The settings page and the full workbench can coexist.
+      const invalid = editor.current?.querySelectorAll<HTMLElement>(
+        'input[aria-invalid="true"], textarea[aria-invalid="true"]',
+      );
+      invalid?.forEach(control => control.closest("details")?.setAttribute("open", ""));
+      invalid?.[0]?.focus();
+      invalid?.[0]?.scrollIntoView({ block: "center" });
+      return;
+    }
+    setSubmitted(false);
     if (draft.autoCompress && !view.config.autoCompress) {
       setConfirmAutoCompress(true);
       return;
@@ -90,16 +122,15 @@ export function DynamitePolicyEditor({ work }: { work: ConversationWork }) {
     ];
   }, [selectedModel]);
 
-  const conflictDiffs = useMemo(() => {
-    if (!conflict) return [];
-    return diffSettings(conflict.config, conflict.history, draft, historyDraft);
-  }, [conflict, draft, historyDraft]);
+  const conflictDiffs = conflict
+    ? diffSettings(conflict.config, conflict.history, draft, historyDraft, policy.invalid)
+    : [];
 
   const showDock = dirty || !!pending || !!conflict || !!statusMsg;
   const forceEnabled = draft.forceThresholdPercentage !== null;
 
   return (
-    <div className="dyn-policy-wrap">
+    <div ref={editor} className="dyn-policy-wrap">
       {!view.canConfigure && (
         <div className="dyn-verdict" data-tone="info">
           <div className="dyn-verdict-copy">
@@ -171,7 +202,7 @@ export function DynamitePolicyEditor({ work }: { work: ConversationWork }) {
             >
               保留草稿并改基线
             </button>
-            <button type="button" className="dyn-btn" onClick={undoDraft}>
+            <button type="button" className="dyn-btn" onClick={discard}>
               采用服务端版本
             </button>
           </div>
@@ -265,9 +296,10 @@ export function DynamitePolicyEditor({ work }: { work: ConversationWork }) {
 
         <div className="dyn-field-row">
           <div className="dyn-field-info">
-            <div className="dyn-field-label">Force-Compact 整理线（81%–99%）</div>
+            <div className="dyn-field-label">Force-Compact 整理线</div>
             <p className="dyn-field-desc">
-              估算达到此比例时尝试应用就绪摘要，默认 90%。能否发送取决于模型输入限制与受保护内容。
+              {forceEnabled && `可填 ${policy.props("forceThresholdPercentage").description}，默认 90%。`}
+              达到此比例时尝试应用就绪摘要。能否发送取决于模型输入限制与受保护内容。
             </p>
           </div>
           <div className="dyn-field-ctrl">
@@ -282,19 +314,7 @@ export function DynamitePolicyEditor({ work }: { work: ConversationWork }) {
             />
             {forceEnabled && (
               <div className="dyn-input-sm">
-                <TextInput
-                  label="Force-Compact 百分比"
-                  isLabelHidden
-                  value={String(draft.forceThresholdPercentage ?? 90)}
-                  isDisabled={!editable}
-                  placeholder="90"
-                  onChange={(raw) => {
-                    const n = Number(raw);
-                    if (Number.isFinite(n) && n > 80 && n < 100) {
-                      updateField("forceThresholdPercentage", n);
-                    }
-                  }}
-                />
+                {numberField("forceThresholdPercentage")}
               </div>
             )}
           </div>
@@ -340,7 +360,9 @@ export function DynamitePolicyEditor({ work }: { work: ConversationWork }) {
           <div className="dyn-field-info">
             <div className="dyn-field-label">普通触发水位线</div>
             <p className="dyn-field-desc">
-              百分比模式上限 80%；也可切换为固定 token 数触发。
+              {draft.threshold.mode === "percentage"
+                ? `可填 ${policy.props("threshold").description}，也可切换为固定 token 数。`
+                : "达到指定 token 数时触发，请填写正整数。"}
             </p>
           </div>
           <div className="dyn-field-ctrl">
@@ -363,25 +385,7 @@ export function DynamitePolicyEditor({ work }: { work: ConversationWork }) {
               }}
             />
             <div className="dyn-input-sm">
-              <TextInput
-                label="水位线数值"
-                isLabelHidden
-                isDisabled={!editable}
-                value={String(
-                  draft.threshold.mode === "percentage"
-                    ? draft.threshold.percentage
-                    : draft.threshold.tokens,
-                )}
-                onChange={(raw) => {
-                  const n = Number(raw);
-                  if (!Number.isFinite(n) || n <= 0) return;
-                  if (draft.threshold.mode === "percentage") {
-                    if (n <= 80) updateField("threshold", { mode: "percentage", percentage: n });
-                  } else if (Number.isSafeInteger(n)) {
-                    updateField("threshold", { mode: "tokens", tokens: n });
-                  }
-                }}
-              />
+              {numberField("threshold")}
             </div>
           </div>
         </div>
@@ -395,30 +399,10 @@ export function DynamitePolicyEditor({ work }: { work: ConversationWork }) {
           </div>
           <div className="dyn-field-ctrl">
             <div className="dyn-input-xs">
-              <TextInput
-                label="保护步数"
-                value={String(draft.protectedTail.steps)}
-                isDisabled={!editable}
-                onChange={(raw) => {
-                  const n = Math.trunc(Number(raw));
-                  if (Number.isSafeInteger(n) && n >= 2) {
-                    updateField("protectedTail", { ...draft.protectedTail, steps: n });
-                  }
-                }}
-              />
+              {numberField("protectedTail.steps")}
             </div>
             <div className="dyn-input-sm">
-              <TextInput
-                label="保护 tokens"
-                value={String(draft.protectedTail.tokens)}
-                isDisabled={!editable}
-                onChange={(raw) => {
-                  const n = Math.trunc(Number(raw));
-                  if (Number.isSafeInteger(n) && n >= 1) {
-                    updateField("protectedTail", { ...draft.protectedTail, tokens: n });
-                  }
-                }}
-              />
+              {numberField("protectedTail.tokens")}
             </div>
           </div>
         </div>
@@ -544,7 +528,8 @@ export function DynamitePolicyEditor({ work }: { work: ConversationWork }) {
           <summary>
             <span>高级窗口与指令参数</span>
             <span className="dyn-badge" data-tone="outline">
-              {draft.compressionWindowTokens}–{draft.compressionMaxWindowTokens} tok
+              {policy.invalid.includes("compressionWindowTokens") || policy.invalid.includes("compressionMaxWindowTokens")
+                ? "请核对窗口" : `${draft.compressionWindowTokens}–${draft.compressionMaxWindowTokens} tok`}
             </span>
           </summary>
           <div className="dyn-details-body">
@@ -555,43 +540,13 @@ export function DynamitePolicyEditor({ work }: { work: ConversationWork }) {
               </div>
               <div className="dyn-field-ctrl">
                 <div className="dyn-input-sm">
-                  <TextInput
-                    label="目标窗口"
-                    value={String(draft.compressionWindowTokens)}
-                    isDisabled={!editable}
-                    onChange={(raw) => {
-                      const n = Math.trunc(Number(raw));
-                      if (Number.isSafeInteger(n) && n >= 1) {
-                        updateField("compressionWindowTokens", n);
-                      }
-                    }}
-                  />
+                  {numberField("compressionWindowTokens")}
                 </div>
                 <div className="dyn-input-sm">
-                  <TextInput
-                    label="单窗上限"
-                    value={String(draft.compressionMaxWindowTokens)}
-                    isDisabled={!editable}
-                    onChange={(raw) => {
-                      const n = Math.trunc(Number(raw));
-                      if (Number.isSafeInteger(n) && n >= draft.compressionWindowTokens) {
-                        updateField("compressionMaxWindowTokens", n);
-                      }
-                    }}
-                  />
+                  {numberField("compressionMaxWindowTokens")}
                 </div>
                 <div className="dyn-input-xs">
-                  <TextInput
-                    label="输出上限"
-                    value={String(draft.compressionMaxOutputTokens)}
-                    isDisabled={!editable}
-                    onChange={(raw) => {
-                      const n = Math.trunc(Number(raw));
-                      if (Number.isSafeInteger(n) && n >= 0) {
-                        updateField("compressionMaxOutputTokens", n);
-                      }
-                    }}
-                  />
+                  {numberField("compressionMaxOutputTokens")}
                 </div>
               </div>
             </div>
@@ -603,43 +558,13 @@ export function DynamitePolicyEditor({ work }: { work: ConversationWork }) {
               </div>
               <div className="dyn-field-ctrl">
                 <div className="dyn-input-sm">
-                  <TextInput
-                    label="队列阈值"
-                    value={String(draft.queueThresholdTokens)}
-                    isDisabled={!editable}
-                    onChange={(raw) => {
-                      const n = Math.trunc(Number(raw));
-                      if (Number.isSafeInteger(n) && n >= 1) {
-                        updateField("queueThresholdTokens", n);
-                      }
-                    }}
-                  />
+                  {numberField("queueThresholdTokens")}
                 </div>
                 <div className="dyn-input-xs">
-                  <TextInput
-                    label="前文步数"
-                    value={String(draft.compressionContextSteps)}
-                    isDisabled={!editable}
-                    onChange={(raw) => {
-                      const n = Math.trunc(Number(raw));
-                      if (Number.isSafeInteger(n) && n >= 0) {
-                        updateField("compressionContextSteps", n);
-                      }
-                    }}
-                  />
+                  {numberField("compressionContextSteps")}
                 </div>
                 <div className="dyn-input-xs">
-                  <TextInput
-                    label="最大尝试"
-                    value={String(draft.compressionAttemptsPerModel)}
-                    isDisabled={!editable}
-                    onChange={(raw) => {
-                      const n = Math.trunc(Number(raw));
-                      if (Number.isSafeInteger(n) && n >= 1 && n <= 128) {
-                        updateField("compressionAttemptsPerModel", n);
-                      }
-                    }}
-                  />
+                  {numberField("compressionAttemptsPerModel")}
                 </div>
               </div>
             </div>
@@ -647,15 +572,14 @@ export function DynamitePolicyEditor({ work }: { work: ConversationWork }) {
             <div className="dyn-field-row dyn-field-col">
               <div className="dyn-field-info">
                 <div className="dyn-field-label">压缩补充指令（P1 摘要指引）</div>
-                <p className="dyn-field-desc">附带给摘要模型的领域约束，不能为空白。</p>
+                <p className="dyn-field-desc">附带给摘要模型的领域约束。{policy.props("compressionInstructions").description}。</p>
               </div>
               <TextArea
-                label="压缩补充指令"
+                {...policy.props("compressionInstructions")}
                 isLabelHidden
                 rows={4}
                 isDisabled={!editable}
-                value={draft.compressionInstructions}
-                onChange={(val) => updateField("compressionInstructions", val)}
+                onChange={val => work.editInput("compressionInstructions", val)}
               />
             </div>
           </div>
@@ -703,13 +627,9 @@ export function DynamitePolicyEditor({ work }: { work: ConversationWork }) {
                   setHistoryDraft({
                     modelKey: key,
                     maxCalls: historyDraft?.maxCalls ?? 4,
-                    maxAttempts: Math.max(
-                      historyDraft?.maxCalls ?? 4,
-                      historyDraft?.maxAttempts ?? 16,
-                    ),
+                    maxAttempts: historyDraft?.maxAttempts ?? 16,
                   });
                 }
-                setStatusMsg("");
               }}
             />
           </div>
@@ -726,34 +646,10 @@ export function DynamitePolicyEditor({ work }: { work: ConversationWork }) {
             </div>
             <div className="dyn-field-ctrl">
               <div className="dyn-input-xs">
-                <TextInput
-                  label="单批调用"
-                  value={String(historyDraft.maxCalls)}
-                  isDisabled={!editable}
-                  onChange={(raw) => {
-                    const n = Math.trunc(Number(raw));
-                    if (Number.isSafeInteger(n) && n >= 1 && n <= 32) {
-                      setHistoryDraft({
-                        ...historyDraft,
-                        maxCalls: n,
-                        maxAttempts: Math.max(n, historyDraft.maxAttempts),
-                      });
-                    }
-                  }}
-                />
+                {numberField("history.maxCalls")}
               </div>
               <div className="dyn-input-sm">
-                <TextInput
-                  label="总尝试上限"
-                  value={String(historyDraft.maxAttempts)}
-                  isDisabled={!editable}
-                  onChange={(raw) => {
-                    const n = Math.trunc(Number(raw));
-                    if (Number.isSafeInteger(n) && n >= historyDraft.maxCalls) {
-                      setHistoryDraft({ ...historyDraft, maxAttempts: n });
-                    }
-                  }}
-                />
+                {numberField("history.maxAttempts")}
               </div>
             </div>
           </div>
@@ -842,6 +738,11 @@ export function DynamitePolicyEditor({ work }: { work: ConversationWork }) {
           data-state={pending ? "unknown" : conflict ? "conflict" : "dirty"}
         >
           <div className="dyn-save-status">
+            {submitted && !pending && !conflict && policy.invalid.length > 0 && (
+              <strong role="alert" className="dyn-policy-errors">
+                未保存，请修正 {policy.invalid.length} 项：{policy.names.join("、")}
+              </strong>
+            )}
             <strong>
               {pending
                 ? "保存结果待核对"
@@ -873,7 +774,7 @@ export function DynamitePolicyEditor({ work }: { work: ConversationWork }) {
                 {checking ? "核对中…" : work.stored ? "应用当前配置" : "重新查询回执"}
               </button>
             ) : conflict ? (
-              <button type="button" className="dyn-btn" data-kind="sm" onClick={undoDraft}>
+              <button type="button" className="dyn-btn" data-kind="sm" onClick={discard}>
                 放弃草稿
               </button>
             ) : dirty ? (
@@ -883,7 +784,7 @@ export function DynamitePolicyEditor({ work }: { work: ConversationWork }) {
                   className="dyn-btn"
                   data-kind="ghost"
                   disabled={saving}
-                  onClick={undoDraft}
+                  onClick={discard}
                 >
                   撤销修改
                 </button>
