@@ -23,7 +23,7 @@ export async function historyFixture(root, { tools = [], reply = () => ({ text: 
 	const server = createServer((req, res) => {
 		void (async () => {
 			let body = "";
-			for await (const chunk of req) body += chunk;
+			for await (const chunk of req.setEncoding("utf8")) body += chunk;
 			const payload = parse(body);
 			requests.push(payload);
 			let answer;

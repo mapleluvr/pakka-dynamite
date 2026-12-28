@@ -59,7 +59,8 @@ function sidecars(payload) {
     unresolved: [],
   };
 }
-test("real Compresser sidecars feed Historian, source expansion and old Book reads survive passive reopen without either producer", async () => {
+for (const race of [false, true]) test("real Compresser sidecars feed Historian, source expansion and old Book reads survive passive reopen without either producer" +
+  (race ? " after an intervening commit and a lost adoption reply" : ""), async () => {
   let historianInput;
   const f = await fixture("historian-production", (payload) => {
     if (payload.model === "summary-local")
@@ -165,7 +166,36 @@ test("real Compresser sidecars feed Historian, source expansion and old Book rea
     runtime = await createRuntime(config);
     const source = runtime.view().conversations[0],
       { binding } = activate(runtime.root());
-    compression = createDynamite(binding, {
+    // Advance the real artifact journal after inference has sealed. The same
+    // attempt must reach Historian exactly once even if the next reply is lost.
+    const adoption = [];
+    const port = race ? {
+      ...binding,
+      artifacts: {
+        ...binding.artifacts,
+        async append(scope, batch) {
+          if (!batch.attemptIds?.length) return binding.artifacts.append(scope, batch);
+          const frame = binding.readFrame();
+          if (!adoption.length) {
+            assert.equal(binding.pendingWork()[0].hasSealedResult, true);
+            const parallel = await binding.artifacts.append(frame.basis, {
+              expectedVersion: frame.artifacts.version,
+              records: [{
+                type: "reduce", id: "unrelated", timestamp: new Date().toISOString(),
+                atHostEntryId: frame.leafId, op: "queue", source: "user",
+                targets: [{ kind: "message", entryId: frame.projection.at(-1).sourceEntryId }],
+              }],
+            });
+            assert.equal(parallel.status, "committed");
+          }
+          const result = await binding.artifacts.append(scope, batch);
+          adoption.push({ batch, result });
+          if (result.status === "committed") throw Error("reply lost after native commit");
+          return result;
+        },
+      },
+    } : binding;
+    compression = createDynamite(port, {
       config: {
         ...smallConfig,
         compressionFormat: "tool",
@@ -205,6 +235,16 @@ test("real Compresser sidecars feed Historian, source expansion and old Book rea
     compression.configure({ autoCompress: true });
     await compression.compress();
     await compression.waitForCompression();
+    if (race) {
+      assert.deepEqual(adoption.map(a => a.result.status), ["conflict", "committed"]);
+      const [first, second] = adoption;
+      assert.deepEqual(first.batch.attemptIds, second.batch.attemptIds);
+      assert.equal(second.batch.expectedVersion, first.batch.expectedVersion + 1);
+      assert.equal(second.batch.transactionId, second.result.transactionId);
+      assert.equal(binding.pendingWork().length, 0);
+      assert.equal((await compression.artifacts()).length, 1);
+      assert.equal(binding.readFrame().artifacts.records.filter(r => r.type === "block").length, 1);
+    }
     assert.equal(
       f.requests.filter((p) => p.model === "summary-local").length,
       1,
@@ -215,6 +255,11 @@ test("real Compresser sidecars feed Historian, source expansion and old Book rea
       assert.equal(step.kind, "advanced");
     }
     assert.ok(historianInput?.batch[0].record.artifacts);
+    if (race) {
+      assert.equal(historianInput.batch.length, 1);
+      assert.equal(f.requests.filter(p => p.model === "history-local").length, 1);
+      assert.equal(f.requests.filter(p => p.model === "summary-local").length, 1);
+    }
     assert.equal(
       historianInput.batch[0].record.artifacts.clues[0].text,
       "Review the unverified result",

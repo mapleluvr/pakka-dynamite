@@ -23,10 +23,7 @@ import {
 	type MessageLike,
 	ordinalMap,
 } from "./entries.ts";
-import {
-	computeProtectedTail,
-	type ProtectedConfig,
-} from "./protected-tail.ts";
+import { lineageValid, snapshotMembership, type ProtectedConfig } from "./core/index.ts";
 import {
 	blockReadiness,
 	coveredEntryIds,
@@ -160,14 +157,7 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
 
 	const history = restoreCuts(frame, visible, state.cuts ?? []);
 	for (const id of history?.ids ?? []) boundaryIds.add(id);
-	const protectedIds = computeProtectedTail(
-		visible.filter(entry => !history?.ids.has(entry.entryId)).map((entry) => ({
-			entryId: entry.entryId,
-			startsStep: entry.startsStep,
-			tokens: tokensByEntry.get(entry.entryId) ?? 0,
-		})),
-		input.protectedTail,
-	).ids;
+	const { visibleIds, protectedIds } = snapshotMembership(visible, tokensByEntry, input.protectedTail, history?.ids);
 
 	return {
 		identity,
@@ -182,7 +172,7 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
 		visible,
 		alignmentEntries,
 		history,
-		visibleIds: new Set(visible.map(entry => entry.entryId).filter(id=>!history?.ids.has(id))),
+		visibleIds,
 		boundaryIds,
 		protectedIds,
 		tokensByEntry,
@@ -202,6 +192,13 @@ export function withHistoryCut(snapshot: Snapshot, additional: readonly string[]
 		boundaryIds:new Set([...snapshot.boundaryIds,...ids])};
 }
 
+export function validParents(block: BlockRecord, snapshot: Snapshot) {
+	return lineageValid(block, snapshot.state, prior =>
+		!!prior.sourceFingerprint && !!prior.sourceContentVersions &&
+		(!prior.contextEntryIds?.length || !!prior.contextFingerprint && !!prior.contextContentVersions) &&
+		blockReadiness(prior, snapshot.visibleIds, snapshot.protectedIds, snapshot.boundaryIds, snapshot.visible).ready);
+}
+
 /** Blocks a trigger has committed, in current source order. */
 export function committedBlocks(snapshot: Snapshot): BlockRecord[] {
 	const blocks: BlockRecord[] = [];
@@ -218,7 +215,7 @@ export function committedBlocks(snapshot: Snapshot): BlockRecord[] {
 		// A source/context edit retires the old block from the active request
 		// without deleting its durable history. Strictly unverifiable records stay
 		// in the fold and continue to fail closed at publication.
-		if (readiness.ready) blocks.push(block);
+		if (readiness.ready && validParents(block, snapshot)) blocks.push(block);
 	}
 	return sourceOrderedBlocks(blocks, snapshot.visible);
 }
@@ -286,6 +283,7 @@ export function projectionState(snapshot: Snapshot): ProjectionState {
 		committedBlocks: projectionBlocks(committedBlocks(snapshot)),
 		reducedBlocks: appliedBlockIds(snapshot),
 		reducedEntries: appliedEntryIds(snapshot),
+		addresses: snapshot.state.addresses,
 		callMarks: snapshot.state.applied,
 	};
 }
@@ -300,7 +298,7 @@ export function candidates(snapshot: Snapshot): BlockRecord[] {
 	const all = sourceOrderedBlocks([...snapshot.state.blocks.values()], snapshot.visible);
 	const result: BlockRecord[] = [];
 	for (const block of all) {
-		if (block.originalBlockIds.some(id=>paired.has(id))) continue;
+		if (block.originalBlockIds.some(id=>paired.has(id)) || !validParents(block, snapshot)) continue;
 		if (snapshot.state.committedBlockIds.has(block.blockId) || snapshot.state.retiredBlockIds.has(block.blockId)) continue;
 		// Late background candidates cannot reclaim an Agent-owned source range.
 		if (!block.change && [...snapshot.state.committedBlockIds].some(id => {

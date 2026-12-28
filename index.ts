@@ -9,7 +9,7 @@ export { createDynamiteSidekick } from "./src/sidekick.ts";
 export type { SidekickEvent, SidekickNotice, SidekickDelivery, DynamiteSidekick } from "./src/sidekick.ts";
 export type { PairSubmission, PairReceipt, PairEdit } from "./src/tool-pairs.ts";
 export type { ContextRead } from "./src/context-retrieval.ts";
-export { createContextIndex, contextTokens, createContextReader } from "./src/context-retrieval.ts";
+export { createContextIndex, contextTokens, createContextReader, expandContext } from "./src/context-retrieval.ts";
 export type { ContextIndex, ContextDocument, ContextSearch, ContextExpand, ContextHit } from "./src/context-retrieval.ts";
 export type { CompressionSubmission, CompressionReceipt } from "./src/context-change.ts";
 export { createDynamiteSettings, validateDynamiteConfig, DynamiteSettingsError } from "./src/settings.ts";
@@ -59,7 +59,7 @@ export {
   DEFAULT_STRATEGY_ID,
 } from "./src/pakka-adapter.ts";
 export type { HistoryView, HistoryQuery, HistorySource as HistoryCutPage } from "./src/history-cut.ts";
-export type { DynamiteOptions, DynamiteService } from "./src/pakka-adapter.ts";
+export type { DynamiteOptions, DynamiteService, WorkingQuery } from "./src/pakka-adapter.ts";
 export { DynamiteRuntime } from "./src/runtime.ts";
 export type {
   QueueResult,

@@ -24,6 +24,12 @@ import {
 	type MessageLike,
 	type RunRecord,
 } from "@pakka/dynamite";
+import { planCapacity, historyRows, projectToolHistory, planPhase, projectionPrefix, selectCompressionWindows, snapshotMembership } from "@pakka/dynamite/core";
+import { planReduction } from "@pakka/dynamite/step-feedback";
+import { materialMeter } from "@pakka/dynamite/application-policy";
+import { createContextReader } from "@pakka/dynamite/context-retrieval";
+import { pairProjection } from "@pakka/dynamite/tool-pairs";
+void [planCapacity, historyRows, projectToolHistory, planPhase, projectionPrefix, selectCompressionWindows, snapshotMembership, planReduction, materialMeter, createContextReader, pairProjection];
 import {
 	createCompresserSession,
 	type CompresserSession,

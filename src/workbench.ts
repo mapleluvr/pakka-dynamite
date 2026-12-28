@@ -66,6 +66,9 @@ export interface DynamiteSidekickBinding {
 }
 
 export interface DynamiteBinding {
+  /** Applied bootstrap settings, available even when ordinary frames are held. */
+  readonly initialConfig?: DynamiteSettingsSnapshot["config"];
+  readonly needsRecovery?: () => boolean;
   readonly interruption?: () => Interruption | null;
   readonly service: DynamiteService;
   readonly models: readonly ModelDTO[];
@@ -378,6 +381,7 @@ export function createDynamiteWorkbench(options: DynamiteWorkbenchOptions) {
             if (!status) error = "当前工作状态暂不可用";
           }
           valid("read");
+          if (binding.needsRecovery?.()) error = "原压缩工作仍待核对，请检查原任务后再恢复。";
           if (binding.historian) {
             try {
               historian = await binding.historian.status();
@@ -404,7 +408,7 @@ export function createDynamiteWorkbench(options: DynamiteWorkbenchOptions) {
         return structuredClone({
           ...snapshot,
           ...(snapshot.version === 0 && binding
-            ? { config: binding.service.config() }
+            ? { config: !status && binding.initialConfig ? binding.initialConfig : binding.service.config() }
             : {}),
           target: ref,
           available: !!binding,

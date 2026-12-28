@@ -12,12 +12,15 @@ import type {
 	StrategyBinding,
 	ToolInvocationScope,
 } from "@pakka/agent";
+import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { pairProjection, type PairSubmission, type PairReceipt } from "./tool-pairs.ts";
 import { createContextIndex, createContextReader, type ContextIndex, type ContextExpand, type ContextSearch, type ContextRead } from "./context-retrieval.ts";
+import { excerpt, historyPage, historyRows, historyCaution } from "./core/memory.ts";
 import { contextDocuments } from "./context-documents.ts";
-import { orderedReplacements } from "./projection.ts";
+import { coveredEntryIds, orderedReplacements, receiptHeader } from "./projection.ts";
 import { buildSnapshot, candidates, appliedCommittedBlocks, withHistoryCut, type Snapshot } from "./snapshot.ts";
+import { planCapacity } from "./core/capacity.ts";
 import { admit, ceiling, cleanupTrigger, sameRequest, type EncodedRequest } from "./admission.ts";
 import { historyView, readOriginal, type HistoryQuery, type HistorySource, type HistoryView } from "./history-cut.ts";
 import type { CompressionSubmission, CompressionReceipt } from "./context-change.ts";
@@ -27,7 +30,7 @@ import { parseCompactionSubmission, decodeArtifacts } from "./artifacts.ts";
 import { verifySummary } from "./compressor.ts";
 import { normalizeConfig, type DynamiteConfig } from "./config.ts";
 import { createStepFeedback, stableHints, type FeedbackOptions } from "./step-feedback.ts";
-import { markedText, type EntryLike, type MessageLike } from "./entries.ts";
+import type { EntryLike, MessageLike } from "./entries.ts";
 import type { CompressionJob, ProjectionResult, RuntimeFrame, RuntimePorts } from "./ports.ts";
 import {
 	DynamiteRuntime,
@@ -110,7 +113,45 @@ export type DetailedExpandResult = {
 	nextOffset: number | null;
 	totalLength: number;
 };
+export type WorkingQuery = {
+	view:"users"|"receipts"|"failures"|"phases"|"resume";
+	before?: number; limit?: number; tokenLimit?: number;
+};
+
+function workingPage(input:WorkingQuery, frame:RuntimeFrame, config:DynamiteConfig,
+	documents:readonly import("./context-retrieval.ts").ContextDocument[], countText?:(s:string)=>number|undefined) {
+	const {view,before=Infinity,limit=view==="resume"?5:16,tokenLimit=2048}=input;
+	if (!["resume","users","receipts","failures","phases"].includes(view) ||
+		Object.keys(input).some(k=>!["view","before","limit","tokenLimit"].includes(k)) ||
+		(before!==Infinity && (!Number.isSafeInteger(before)||before<1)) ||
+		!Number.isSafeInteger(limit)||limit<1||limit>16||!Number.isSafeInteger(tokenLimit)||tokenLimit<1||tokenLimit>65536)
+		throw Error("Invalid working history request; pass view, before, limit (1–16) and tokenLimit only.");
+	const s=buildSnapshot({frame,protectedTail:config.protectedTail});
+	const raw=new Map(frame.rawMessages.map(e=>[e.entryId,e.messages]));
+	const {users,results}=historyRows({
+		leafId:s.leafId,
+		read:id=>{
+			const e=s.byId.get(id), messages=raw.get(id);
+			return e && {tag:s.ordinals.get(id),parentId:e.parentId,time:e.timestamp,
+				operator:e.type==="pi.user" || e.type==="message",
+				message:messages?.length===1 ? messages[0] : undefined};
+		},
+	},view,before,limit);
+	const caution=historyCaution;
+	if (view==="users") return historyPage({caution,users},"users",limit,tokenLimit,{countText});
+	if (view==="receipts" || view==="failures") return historyPage({caution,results},"results",limit,tokenLimit,{countText});
+	const phases=documents.flatMap(doc=>{
+		if (doc.kind!=="p1" || !doc.resident || doc.sourceStatus!=="current") return [];
+		const last=s.ordinals.get(doc.sourceEntryIds.at(-1)!);
+		return !last || last>=before ? [] : [{id:doc.id,version:doc.version,last,
+			first:s.ordinals.get(doc.sourceEntryIds[0]),text:excerpt(doc.text)}];
+	}).sort((a,b)=>b.last-a.last).slice(0,limit+1);
+	return view==="phases" ? historyPage({caution,phases},"phases",limit,tokenLimit,{countText}) :
+		historyPage({caution,users,results,phases},undefined,limit,tokenLimit,{countText});
+}
+
 export type DynamiteService = {
+	workingHistory(input:WorkingQuery): ReturnType<typeof workingPage>;
 	history(): HistoryView;
 	historySource(query:HistoryQuery): HistorySource;
 	prepareCompilation(input:{id:string;tags:string}):Promise<import("./context-compiler.ts").ContextCompilation>;
@@ -139,7 +180,7 @@ export type DynamiteService = {
 	compress(): Promise<void>;
 	waitForCompression(): Promise<void>;
 	/** Reauthorize a saved plan and resume only its fixed work. */
-	recover(): Promise<void>;
+	recover(options?: { automatic?: boolean }): Promise<void>;
 	cancelCompression(): void;
 	dispose(): void;
 };
@@ -476,8 +517,18 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 				throw new Error("Invalid mapped artifact scope/version");
 			// Optional undefined record fields are absent in JSON, not permissively dropped records.
 			const records = JSON.parse(JSON.stringify(input.records)) as JsonValue[];
+			const transactionId = randomUUID();
+			// A lookup is read-only. An absent receipt says nothing about the external effect.
+			const confirm = () => {
+				try {
+					const r = binding.artifacts.receipt(scope,transactionId);
+					if (r?.status === "committed" && r.transactionId===transactionId &&
+						r.version===Number(input.expectedVersion)+1) return {status:"committed" as const,version:String(r.version)};
+				} catch { /* read unavailable or no longer authorized */ }
+			};
 			try {
 				const receipt = await binding.artifacts.append(scope, {
+					transactionId,
 					expectedVersion: Number(input.expectedVersion),
 					records,
 					...(input.attemptIds
@@ -487,14 +538,26 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 							}
 						: {}),
 				});
-				if (receipt.status === "committed") return { status: "committed", version: String(receipt.version) };
-				const fault = receipt.status === "unknown" ? receipt.reason : "Artifact version conflict";
+				if (receipt.status === "committed") {
+					if (receipt.transactionId !== transactionId || receipt.version !== Number(input.expectedVersion) + 1)
+						throw Error("Mismatched artifact receipt");
+					return { status: "committed", version: String(receipt.version) };
+				}
+				if (receipt.status==="conflict" && input.retryConflict)
+					return {status:"conflict",error:"Artifact version conflict"};
+				if (receipt.status==="unknown" && (!receipt.transactionId || receipt.transactionId===transactionId)) {
+					const found=confirm();
+					if (found) return found;
+				}
+				const fault = receipt.status === "unknown" ? receipt.reason + " · transaction "+transactionId : "Artifact version conflict";
 				storageFaults.set(input.artifactKey, fault);
 				return receipt.status === "unknown"
 					? { status: "unknown", error: fault }
 					: { status: "failed", error: fault };
 			} catch (error) {
-				const fault = "Artifact storage failed or unknown: " + String(error);
+				const found=confirm();
+				if (found) return found;
+				const fault = "Artifact storage failed or unknown: " + String(error) + " · transaction "+transactionId;
 				storageFaults.set(input.artifactKey, fault);
 				throw new Error(fault);
 			}
@@ -507,9 +570,14 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 		for (const job of ownedJobs) job.cancel("Dynamite lifecycle/configuration/cancellation");
 		ownedJobs = new Set();
 	}
-	function current(invocation?: ToolInvocationScope) {
+	// A missing write receipt blocks mutations and dispatch. A fresh authorized
+	// frame can still answer historical reads without claiming the write landed.
+	function readFrame(invocation?: ToolInvocationScope) {
 		if (disposed) throw new Error("Dynamite service disposed");
-		const frame = binding.readFrame(invocation),
+		return binding.readFrame(invocation);
+	}
+	function current(invocation?: ToolInvocationScope) {
+		const frame = readFrame(invocation),
 			id = identity(frame);
 		const fault = storageFaults.get(artifactKey(frame));
 		if (fault) throw new Error("Artifact storage latched: " + fault);
@@ -575,28 +643,25 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 			};
 		});
 		const replacements = orderedReplacements(snapshot.visible,
-			[...summaries, ...(result.spentCalls ?? []), ...(result.historyRanges ?? [])], snapshot.protectedIds);
+			[...summaries, ...(result.spentCalls ?? []), ...(result.omissions ?? []), ...(result.historyRanges ?? [])], snapshot.protectedIds);
 		return replacements;
 	}
-	function render(result:ProjectionResult, snapshot:Snapshot, basisFrame:ContextFrame, hints:ReadonlyMap<string,string>) {
-		const visible = new Map(snapshot.visible.map(entry => [entry.entryId, entry]));
+	function render(result:ProjectionResult, basisFrame:ContextFrame, hints:ReadonlyMap<string,string>) {
 		for (const patch of result.entryPatches) {
 			const hint = hints.get(patch.entryId);
-			if (!hint) continue;
-			const entry = visible.get(patch.entryId)!;
-			// Keep any signed-reply address attached by the projection.
-			const marker = `[#${entry.ordinal}] `;
+			if (!hint || !patch.receipt) continue;
+			// Replace exactly the owned header at this slot. Bytes in a result can
+			// themselves look like an address, including the very same prefix.
 			const base = patch.messages[0];
-			const original = markedText(base);
-			const content = Array.isArray(base.content) ? base.content.map(part=>({...part})) : base.content;
-			const first = Array.isArray(content) && content.find(p=>p.type==="text");
-			if (first && original.startsWith(marker)) first.text = marker + hint + " " + original.slice(marker.length);
-			else if (typeof content === "string" && original.startsWith(marker))
-				patch.messages[0] = {...base, content:marker + hint + " " + original.slice(marker.length)};
-			if (first) patch.messages[0] = {...base,content};
+			if (base.role !== "toolResult" || !Array.isArray(base.content)) continue;
+			const content = base.content.slice();
+			const i = content.findIndex(p => p.type === "text" && typeof p.text === "string");
+			const text = content[i]?.text, header = receiptHeader(patch.receipt);
+			if (!text?.startsWith(header)) continue;
+			content[i] = { ...content[i], text: receiptHeader(patch.receipt, hint) + text.slice(header.length) };
+			patch.messages[0] = { ...base, content };
 		}
-		const patches = renderPatches(result, basisFrame);
-		return patches;
+		return renderPatches(result, basisFrame);
 	}
 	const removeProjector = binding.installProjector(async (frame, signal, preview?:Preview): Promise<Prepared | Exclude<ProjectionPlan,Apply>> => {
 		const active = current().runtime;
@@ -652,18 +717,18 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 			pending: new Set([
 				...pairProjection(snapshot).occupied,
 				...snapshot.state.pending.flatMap(t => t.kind === "message" ? [t.entryId] : []),
-				...candidates(snapshot).flatMap(block => block.change ? block.originalBlockIds : []),
+				...coveredEntryIds(candidates(snapshot).filter(block => block.change)),
 			]),
 		});
 		const { hints, added } = stableHints(snapshot.visible, proposed, hidden, prefix, result.maxHintChars);
-		const patches = render(result,snapshot,basisFrame,hints);
+		const patches = render(result,basisFrame,hints);
 		// This port can attest to the projection, not to delivery. Bind the plan
 		// to the post-append basis only if all source contributions still match.
 		const remove = [...snapshot.state.prefix.keys()].filter(id => !prefix.has(id));
 		let basis = basisFrame.basis;
-		if (added.length || remove.length) {
+		if (added.length || remove.length || result.addressBindings?.length) {
 			signal?.throwIfAborted();
-			const updated = await active.preparePrefix(projectionView, snapshot, added, remove);
+			const updated = await active.preparePrefix(projectionView, snapshot, added, remove, result.addressBindings);
 			signal?.throwIfAborted();
 			const fresh = seen.get(updated);
 			if (!fresh || disposed || runtime !== active || fresh.leafId !== basisFrame.leafId ||
@@ -691,7 +756,7 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 				if (!source || source.requestId!==frame.requestId || identity(source)!==identity(frame) ||
 					source.model.key!==frame.model.key || source.leafId!==frame.leafId)
 					throw Error("Changed request during admission");
-				const updated:Apply={status:"apply",basis:source.basis,...render(next,candidate,source,hints),
+				const updated:Apply={status:"apply",basis:source.basis,...render(next,source,hints),
 					replacements:ranges(next,candidate)};
 				const encoded=await preview(updated);
 				live();
@@ -709,8 +774,8 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 				const measured = encoded.trusted && encoded.protocolComplete && tokenCount(encoded.inputTokens)
 					? encoded.inputTokens : undefined;
 				const force = active.shouldForce(current, config, measured);
-				const pressure = measured !== undefined &&
-					((limit !== null && measured > limit) || (trigger !== undefined && measured >= trigger));
+				const pressure = measured !== undefined && planCapacity({total:measured,lowerBound:0,
+					limit:limit??undefined,target:trigger,managed:encoded.managed,ready:true,force}).action==="apply";
 				if (!force && (pass > 0 || !pressure)) break;
 				const adopted = await active.adoptReady(projectionView, current, force, measured);
 				live();
@@ -721,7 +786,7 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 				({plan,encoded}=checked);
 				if (force) break;
 			}
-			const spans=appliedCommittedBlocks(current).map(b=>b.originalBlockIds);
+			const spans=appliedCommittedBlocks(current).map(b=>[...coveredEntryIds([b])]);
 			const decision=await admit(current,{plan,encoded},trigger,spans,ids=>encode(withHistoryCut(current,ids)));
 			live();
 			// Leave the complete candidate with its native gate. That gate records
@@ -760,26 +825,42 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 	let indexTimer: ReturnType<typeof setImmediate> | undefined;
 	let documentCache: { key: string; data: ReturnType<typeof contextDocuments> } | undefined;
 	function indexed(invocation?: ToolInvocationScope, search?: Pick<ContextSearch,"cursor"|"includeResident">) {
-		const { frame } = current(invocation);
+		const frame = readFrame(invocation);
+		const recheck = () => {
+			const check = readFrame(invocation);
+			if (identity(check)!==identity(frame) || frame.conversationId!==check.conversationId ||
+				frame.leafId!==check.leafId || frame.artifacts.version!==check.artifacts.version)
+				throw Error("Context changed during history read; refresh the current source");
+		};
 		const sourceScope=JSON.stringify([frame.durableSessionId??frame.sessionId,frame.conversationId??"root"]);
 		const key = JSON.stringify([sourceScope,frame.sessionId, frame.navigationId, frame.generation, frame.leafId, frame.artifacts.version, frame.projection.map(e => [e.sourceEntryId, e.fingerprint, e.excluded]), config.protectedTail]);
 		if (documentCache?.key !== key) documentCache = { key, data: contextDocuments(toRuntimeFrame(frame), config,sourceScope) };
 		const data = { ...documentCache.data, scope: JSON.stringify([frame.durableSessionId ?? frame.sessionId, frame.conversationId ?? "root", frame.navigationId]) };
 		index ??= createContextIndex(ownedIndex = new DatabaseSync(":memory:"));
-		const progress = index.synchronize(data,{continuation:!!search?.cursor,filterResident:search?.includeResident===false});
-		if (!progress.complete && !indexTimer) indexTimer = setImmediate(() => {
-			indexTimer = undefined;
-			if (!disposed) try { indexed(); } catch (error) { safeNotify("Context indexing paused: " + String(error)); }
-		});
+		if (search) {
+			const progress = index.synchronize(data,{continuation:!!search.cursor,filterResident:search.includeResident===false});
+			if (!progress.complete && !indexTimer) indexTimer = setImmediate(() => {
+				indexTimer = undefined;
+				if (!disposed) try { indexed(undefined, {}); } catch (error) { safeNotify("Context indexing paused: " + String(error)); }
+			});
+		}
 		const {key:modelKey,provider,model}=frame.model;
 		const count=options.feedback?.countText;
-		return { index, scope: data.scope, frame, metadata: new Map(data.documents.map(doc=>[doc.id,doc])), ...createContextReader(index,data,data.entries,count&&(text=>count(text,{key:modelKey,provider,model})),sourceScope) };
+		const work = (input:WorkingQuery) => workingPage(input,toRuntimeFrame(frame),config,data.documents,
+			count && (text=>count(text,{key:modelKey,provider,model})));
+		return { frame, work, recheck, metadata: new Map(data.documents.map(doc=>[doc.id,doc])), ...createContextReader(index,data,data.entries,count&&(text=>count(text,{key:modelKey,provider,model})),sourceScope) };
 	}
 	function historySnapshot() {
-		const {frame} = current();
+		const frame = readFrame();
 		return buildSnapshot({frame:toRuntimeFrame(frame),protectedTail:config.protectedTail});
 	}
 	const service: DynamiteService = Object.freeze({
+		workingHistory(input:WorkingQuery) {
+			const value = indexed();
+			const result = value.work(structuredClone(input));
+			value.recheck();
+			return result;
+		},
 		history: () => historyView(historySnapshot()),
 		historySource(input:HistoryQuery) {
 			const query = structuredClone(input);
@@ -804,13 +885,13 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 		search(input: Omit<ContextSearch, "scope">) {
 			const value = indexed(undefined,input);
 			const result = value.search(input);
-			current();
+			value.recheck();
 			return result;
 		},
 		expand(input: ContextRead) {
 			const value = indexed();
 			const result = value.expand(input);
-			current();
+			value.recheck();
 			return result;
 		},
 		searchDetailed(input: Omit<ContextSearch, "scope">): DetailedSearchResult {
@@ -819,12 +900,8 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 			const snap = buildSnapshot({ frame: toRuntimeFrame(value.frame), protectedTail: config.protectedTail });
 			const reducedEntries = new Set(snap.state.applied.flatMap((t) => (t.kind === "message" ? [t.entryId] : [])));
 			const coveredBy = new Map<string, number>();
-			for (const blockId of snap.state.committedBlockIds) {
-				if (snap.state.retiredBlockIds.has(blockId)) continue;
-				const block = snap.state.blocks.get(blockId);
-				if (!block) continue;
-				for (const id of block.originalBlockIds) coveredBy.set(id, blockId);
-			}
+			for (const block of appliedCommittedBlocks(snap))
+				for (const id of coveredEntryIds([block])) coveredBy.set(id, block.blockId);
 			const groupMap = new Map<string, {
 				entryId: string;
 				docId: string;
@@ -880,7 +957,7 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 					});
 				}
 			}
-			current();
+			value.recheck();
 			return {
 				indexComplete: page.complete,
 				scanComplete: page.scanComplete,
@@ -891,8 +968,9 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 		},
 		expandDetailed(input: Omit<ContextExpand, "scope">): DetailedExpandResult {
 			const value = indexed();
-			const result = value.index.expand({ ...input, scope: value.scope });
 			const meta = value.metadata.get(input.id);
+			if (!meta) throw Error("Source version changed or unavailable");
+			const result = value.expand(input);
 			const snap = buildSnapshot({ frame: toRuntimeFrame(value.frame), protectedTail: config.protectedTail });
 			const entryId = meta?.kind === "raw" ? (meta.sourceEntryIds[0] ?? input.id.replace(/^entry:/, "")) : null;
 			const reduced = entryId
@@ -900,15 +978,14 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 				: false;
 			let coveredByBlockId: number | null = null;
 			if (entryId) {
-				for (const blockId of snap.state.committedBlockIds) {
-					if (snap.state.retiredBlockIds.has(blockId)) continue;
-					if (snap.state.blocks.get(blockId)?.originalBlockIds.includes(entryId)) {
-						coveredByBlockId = blockId;
+				for (const block of appliedCommittedBlocks(snap)) {
+					if (coveredEntryIds([block]).has(entryId)) {
+						coveredByBlockId = block.blockId;
 						break;
 					}
 				}
 			}
-			current();
+			value.recheck();
 			return {
 				id: result.id,
 				version: result.version,
@@ -994,7 +1071,12 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 			const active = current();
 			return start(active.runtime, active.frame);
 		},
-		async recover() {
+		async recover({ automatic = false } = {}) {
+			if (automatic && (!config.enabled || !config.autoCompress)) return;
+			const active = runtime;
+			const check = () => {
+				if (disposed || active !== runtime) throw Error("Compression recovery scope changed");
+			};
 			if (disposed || background.size) throw new Error("Recovery requires an idle, bound Dynamite service");
 			const works = binding
 				.pendingWork()
@@ -1007,8 +1089,21 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 						isCompressionWorkSchema(work.metadata.schema),
 				);
 			if (!works.length) return;
+			// Do not restore, clear or resend uncertain jobs. Only disjoint windows
+			// may proceed; the caller still receives an explicit partial result.
+			const uncertain=works.filter(work=>work.stage==="reserved" || work.stage==="quarantined" ||
+				(work.budget.reserved>0 && !work.hasSealedResult && work.stage!=="ready" &&
+				 !(readCompressionWork(work.metadata).nativeCorrections && work.stage==="resultStored")));
+			// An automatic host binding may only resume its own background plans.
+			// Explicitly delegated stages remain subject to an operator decision.
+			const manual = automatic ? works.filter(work => !uncertain.includes(work) &&
+				readCompressionWork(work.metadata).scope.change) : [];
+			const isolated = new Set([...uncertain, ...manual]);
+			const occupied = new Set([...isolated].flatMap(w => [...w.targetEntryIds]));
 			const restored = [];
 			for (const work of works) {
+				if (isolated.has(work) || work.targetEntryIds.some(id=>occupied.has(id))) continue;
+				check();
 				const fixed = readCompressionWork(work.metadata);
 				if (
 					JSON.stringify(fixed.config) !== JSON.stringify(config) ||
@@ -1024,17 +1119,9 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 					fixed.scope.maxAttempts !== work.budget.maxCalls
 				)
 					throw new Error("Saved compression plan identity mismatch");
-				if (
-					work.stage === "reserved" ||
-					work.stage === "quarantined" ||
-					(work.budget.reserved > 0 &&
-						!work.hasSealedResult &&
-						work.stage !== "ready" &&
-						!(fixed.nativeCorrections && work.stage === "resultStored"))
-				)
-					throw new Error("Compression has unconfirmed model effects; recovery cannot replay its request");
-				const host = await binding.restoreJob(work.jobId),
-					frame = binding.readWorkFrame(host.scope);
+				const host = await binding.restoreJob(work.jobId);
+				check();
+				const frame = binding.readWorkFrame(host.scope);
 				const messages = (ids: readonly string[]) =>
 					ids.flatMap((id) => {
 						const entry = frame.projection.find((entry) => entry.sourceEntryId === id);
@@ -1064,6 +1151,9 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 					nextAttemptIndex,
 				});
 			}
+			check();
+			if (!restored.length && !uncertain.length) return;
+			if (!restored.length) throw Error("Compression has unconfirmed model effects; recovery cannot replay its request");
 			const first = restored[0],
 				models = first.scope.models;
 			if (
@@ -1083,14 +1173,16 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 				fallbacks: models.slice(1).map((model) => ({ model })),
 				attemptsPerModel: first.scope.maxAttempts / models.length,
 			};
-			const pending = runtime.startCompression(recoveryView, trigger, undefined, restored);
+			const pending = active.startCompression(recoveryView, trigger, undefined, restored);
 			background.add(pending);
 			try {
 				await pending;
 			} finally {
 				background.delete(pending);
 			}
-			if (binding.pendingWork().some((work) => works.some((original) => original.jobId === work.jobId)))
+			check();
+			if (uncertain.length) throw Error("Compression has unconfirmed model effects; "+uncertain.length+" work item(s) isolated; inspect remaining jobs");
+			if (binding.pendingWork().some((work) => works.some((original) => !isolated.has(original) && original.jobId === work.jobId)))
 				throw new Error("Fixed compression remains pending; inspect its original state before retrying");
 		},
 		async waitForCompression() {
@@ -1137,6 +1229,14 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 	executeContextTools.set(service, async (name, args, signal, invocation) => {
 		if (!invocation || typeof invocation !== "object") throw Error("Missing tool invocation scope");
 		signal?.throwIfAborted();
+		if (name==="ctx_search" || name==="ctx_expand") {
+			const value=indexed(invocation,name==="ctx_search"?args:undefined);
+			const result = name==="ctx_search" ? value.search(args as Omit<ContextSearch,"scope">) :
+				args.view!==undefined ? value.work(args as WorkingQuery) : value.expand(args as ContextRead);
+			signal?.throwIfAborted();
+			value.recheck();
+			return JSON.stringify(result);
+		}
 		const active = current(invocation).runtime;
 		let result: unknown;
 		if (name === "ctx_compress" && args.edits !== undefined) {
@@ -1163,11 +1263,6 @@ export function createDynamite(binding: StrategyBinding, options: DynamiteOption
 				result = await active.delegateCompression({ id: args.id, tags: args.tags, instructions: args.instructions }, view(invocation), { ...selected, ...(compressionSession ? { attemptsPerModel: compressionSession.maxCalls } : {}), signal });
 			} else throw Error("Supply exactly one of replacementText or instructions");
 		}
-		else {
-			const value = indexed(invocation,name==="ctx_search"?args:undefined);
-			if (name === "ctx_search") result = value.search(args as Omit<ContextSearch,"scope">);
-			else result = value.expand(args as ContextRead);
-		}
 		signal?.throwIfAborted();
 		current(invocation);
 		return JSON.stringify(result);
@@ -1181,8 +1276,8 @@ export function createDynamiteTools(resolve: (scope?: ToolInvocationScope) => Dy
 	const text = { type: "string" };
 	const specs = [
 		{ name: "ctx_search", description: "Find original entries and P1–P4 in this Conversation by terms or exact text. Hits include excerpts, document versions and sourceRefs. Follow cursor for more candidates; complete reports index coverage and scanComplete reports query progress. For incomplete indexing, repeat without a cursor to refresh coverage. tokenLimit budgets the complete JSON page. Use a hit’s readHint offset and tokenLimit with ctx_expand. Search runs no model.", parameters: schema({ query: text, tokenLimit: { type: "integer", minimum: 1, maximum: 65536 }, mode: { type: "string", enum: ["lexical", "exact"] }, limit: { type: "integer", minimum: 1, maximum: 50 }, maxChars: { type: "integer", minimum: 1, maximum: 24000 }, cursor: text, includeResident: { type: "boolean" } }, ["query"]) },
-		{ name: "ctx_expand", description: "Read original evidence using id + version or a current integer tag. Optional key with result tag: /call/path or /result. UTF-16 offset; tokenLimit bounds the full JSON response. Continue using returned id + version and nextOffset; retry incomplete coverage later.", parameters: schema({ id:text, version:text, tag:{type:"integer",minimum:1}, key:text, tokenLimit: { type: "integer", minimum: 1, maximum: 65536 }, offset: { type: "integer", minimum: 0 }, limit: { type: "integer", minimum: 1, maximum: 24000 } }, []) },
-		{ name: "ctx_compress", description: "For completed calls submit only id + edits (one per resultTag). Set string values or keep:true by JSON Pointer under /call or whole /result. patch preserves others, replace masks unspecified strings with <dynamite-holder>. Each pair is atomic. Pass id alone to read a change receipt. Queue a replacement for a contiguous source range, including ranges crossing compaction blocks. Keep the operation id. Check that id before retrying uncertain work; not-found is not proof a model call did not run. Use replacementText for Compaction:N summaries. Only explicit raw message tags accept instructions to delegate to the configured finite Compresser job. Replacement becomes active at a trigger. Residual sources of partially replaced summaries return as raw text.", parameters: schema({ id: text, edits: { type:"array", minItems:1, maxItems:32, items:schema({
+		{ name: "ctx_expand", description: "Review working history by view (resume, users, receipts, failures, phases), limit 1-16; pass nextBefore as before. Or read original evidence using id + version or a current integer tag. Optional key with result tag: /call/path or /result. UTF-16 offset; tokenLimit bounds the full JSON response. Continue using returned id + version and nextOffset. Direct reads work before search indexing.", parameters: schema({ view:{type:"string",enum:["resume","users","receipts","failures","phases"]}, before:{type:"integer",minimum:1}, id:text, version:text, tag:{type:"integer",minimum:1}, key:text, tokenLimit: { type: "integer", minimum: 1, maximum: 65536 }, offset: { type: "integer", minimum: 0 }, limit: { type: "integer", minimum: 1, maximum: 24000 } }, []) },
+		{ name: "ctx_compress", description: "For completed calls submit only id + edits (one per resultTag). Set string values or keep:true by JSON Pointer under /call or whole /result. patch preserves others, replace masks unspecified strings with <dynamite-holder>. Each pair is atomic. Pass id alone to read a change receipt. Queue a replacement for a contiguous source range, including ranges crossing compaction blocks. Keep the operation id. Check that id before retrying uncertain work; not-found is not proof a model call did not run. Merge Compaction:1-3 with replacementText. Intervening collaboration inputs stay in place (preservedCustomIds). Review any work gaps before expanding the range. Only explicit raw message tags accept instructions to delegate to the configured finite Compresser job. Replacement becomes active at a trigger. Residual sources of partially replaced summaries return as raw text.", parameters: schema({ id: text, edits: { type:"array", minItems:1, maxItems:32, items:schema({
 			resultTag:{type:"integer",minimum:1},mode:{type:"string",enum:["patch","replace"]},
 			changes:{type:"array",items:schema({key:text,value:text,keep:{type:"boolean"}},["key"])},
 		},["resultTag","mode","changes"]) }, tags: { ...text, description: "Include non-user work. User turns still in the original stay in place as evidence (preservedUserIds)." }, replacementText: text, instructions: text, reason: text }, ["id"]) },

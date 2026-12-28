@@ -22,6 +22,7 @@ type MessagePart = {
 	arguments?: ToolCallArgumentsLike;
 	thoughtSignature?: string;
 	thinkingSignature?: string;
+	textSignature?: string;
 	namespace?: string;
 };
 
@@ -487,10 +488,9 @@ export function blankVisibleText(
 					delete reduced.thoughtSignature;
 					return reduced;
 				});
-			return {
-				...message,
-				content: [{ type: "text", text: marker }, ...toolCalls],
-			};
+			// A pure reply needs a range replacement. A same-role patch can
+			// remove commentary only when the native calls keep the turn valid.
+			return toolCalls.length ? { ...message, content: toolCalls } : message;
 		}
 		default:
 			return { ...message, content: [{ type: "text", text: marker }] };

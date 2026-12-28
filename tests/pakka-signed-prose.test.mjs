@@ -36,7 +36,7 @@ function reply(response, n) {
   response.end();
 }
 
-test("preserve signed prose on Anthropic HTTP; attach addresses to a later receipt and retire them selectively", async () => {
+test("preserve signed prose on Anthropic HTTP; attach addresses to succeeding user turns and retire them selectively", async () => {
   const f = await fixture("signed-prose", () => { throw Error("unexpected fallback"); });
   const server = createServer(async (request, response) => {
     let body = "";
@@ -71,7 +71,7 @@ test("preserve signed prose on Anthropic HTTP; attach addresses to a later recei
     assert.deepEqual(replies()[0].map(p=>p.type),["thinking","text"]);
     assert.equal(replies()[0][0].signature,"opaque-one");
     assert.equal(replies()[0][1].text,"ORIGINAL [#3]");
-    assert.match(wire(),/\[#3\] correction/);
+    assert.match(wire(),/\[#3\] \[prev assistant: #2\] correction/);
     await next(host,user,"after second");
     assert.equal(replies()[1][0].data,"opaque-two");
     assert.equal(replies()[1][1].text,"NO-ID");
@@ -79,9 +79,11 @@ test("preserve signed prose on Anthropic HTTP; attach addresses to a later recei
     await next(host,user,"use tool");
     assert.equal(effects,1);
     assert.equal(f.requests.length,5);
-    assert.match(wire(),/\[#6\] UNSIGNED/);
-    assert.match(wire(),/tool_result.*prior signed assistant.*#2, #4.*RECEIPT/);
-    assert.equal(wire().match(/prior signed assistant/g).length,1);
+    assert.equal(replies()[2][0].text,"UNSIGNED");
+    assert.deepEqual(replies()[3].map(p=>p.type),["tool_use"]);
+    assert.match(wire(),/\[#7\] \[prev assistant: #6\] use tool/);
+    assert.match(wire(),/tool_result.*\[call #8\].*RECEIPT/);
+    assert.match(wire(),/\[#5\] \[prev assistant: #4\] after second/);
     const reopenSessionFile = host.view().sessionFile;
     f.service.dispose();
     await host.dispose();
@@ -90,12 +92,23 @@ test("preserve signed prose on Anthropic HTTP; attach addresses to a later recei
     const client = reopened.connect("user",["input.submit"]);
     await next(reopened,client,"replay");
     assert.equal(replies()[0][1].text,"ORIGINAL [#3]");
-    assert.equal(wire().match(/prior signed assistant/g).length,1);
+    assert.match(wire(),/\[#3\] \[prev assistant: #2\] correction/);
     await fresh.reduce("#2");
     await fresh.flush();
     await next(reopened,client,"withdraw");
-    assert.doesNotMatch(wire(),/ORIGINAL|opaque-one|#2, #4/);
-    assert.match(wire(),/prior signed assistant[^\]]*#4/);
+    assert.doesNotMatch(wire(),/ORIGINAL|opaque-one|prev assistant: #2/);
+    assert.match(wire(),/\[#5\] \[prev assistant: #4\]/);
+    assert.match(wire(),/\[#2 omitted\]/);
+    assert.doesNotMatch(JSON.stringify(replies()),/omitted|prev assistant|\[call #/);
+    // #5 carried #4. After retiring that carrier #4 stays readable but its
+    // address must not move forward and look like a new reply before #7.
+    await fresh.reduce("#5");
+    await fresh.flush();
+    await next(reopened,client,"retire-carrier");
+    assert.match(wire(),/\[#5 omitted\]/);
+    assert.match(wire(),/NO-ID/);
+    assert.match(wire(),/\[#7\] \[prev assistant: #6\] use tool/);
+    assert.doesNotMatch(wire(),/prev assistant: #4/);
     assert.equal(effects,1);
   } finally {
     server.closeAllConnections();

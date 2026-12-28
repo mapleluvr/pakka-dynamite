@@ -3,7 +3,8 @@ import { test } from "node:test";
 import { createDynamite } from "../index.ts";
 import { activate, fixture, turns, smallConfig, SUMMARY } from "./helpers/pakka-fixture.mjs";
 
-test("a confirmed failed attempt resumes the saved fallback without returning its budget", async () => {
+for (const queryable of [true,false]) test("a failed attempt resumes the saved fallback exactly once " +
+	(queryable ? "after confirming its transaction" : "after reopening when receipt lookup is unavailable"), async () => {
 	const f = await fixture("durable-fallback-checkpoint", (payload) => ({
 		text:
 			payload.model === "primary-summary" ? "NO" : payload.model === "fallback-summary" ? SUMMARY : "MAIN",
@@ -22,6 +23,10 @@ test("a confirmed failed attempt resumes the saved fallback without returning it
 			...binding,
 			artifacts: Object.freeze({
 				...binding.artifacts,
+				receipt(scope,id) {
+					if (!queryable) throw new Error("controlled interruption until reopen");
+					return binding.artifacts.receipt(scope,id);
+				},
 				async append(scope, batch) {
 					const receipt = await binding.artifacts.append(scope, batch);
 					if (batch.records.some((r) => r.type === "run" && r.outcome === "rejected"))
@@ -33,11 +38,16 @@ test("a confirmed failed attempt resumes the saved fallback without returning it
 		service = createDynamite(stopped, { config });
 		await service.compress();
 		const [work] = binding.pendingWork();
-		assert.ok(work, "remaining fallback is still the original durable work");
-		assert.equal(work.stage, "ready");
-		assert.equal(work.budget.reserved, 1);
-		assert.equal(work.budget.maxCalls, 2);
-		assert.equal(work.checkpoint.nextAttemptIndex, 1);
+		assert.equal(f.requests.filter((p) => p.model === "primary-summary").length, 1);
+		assert.equal(f.requests.filter((p) => p.model === "fallback-summary").length, queryable ? 1 : 0);
+		if (queryable) assert.equal(work, undefined);
+		else {
+			assert.ok(work, "remaining fallback is still the original durable work");
+			assert.equal(work.stage, "ready");
+			assert.equal(work.budget.reserved, 1);
+			assert.equal(work.budget.maxCalls, 2);
+			assert.equal(work.checkpoint.nextAttemptIndex, 1);
+		}
 		const file = host.view().sessionFile;
 		service.dispose();
 		await host.dispose();

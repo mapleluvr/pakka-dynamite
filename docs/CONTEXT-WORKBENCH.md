@@ -1,6 +1,10 @@
 # 上下文工作台使用
 
+编号由 Dynamite 提供。例：`[#7] [prev assistant: #6] 继续` 表示可用 `ctx_expand({"tag":6})` 回读上次答复。工具结果上的 `[call #6/2]` 指向 #6 的第二个调用。按需使用这些地址，答复中无需仿写头尾标记。引用原文中的编号时保留原样。
+
 `createDynamiteTools(resolve)` 提供 `ctx_reduce`、`ctx_search`、`ctx_expand`、`ctx_compress`。`createDynamiteTool` 保持兼容，只提供 reduce。直接 Host 在 bootstrap 时安装工具，resolve 返回该 Conversation 的服务；Pocket 宿主可从 `@pakka/dynamite/webui` 调用 `assembleProduct(product, options)`，将返回值交给 `startPocket`。需要已配置的 `runtime.models`；Agent facet 默认作用于 `default` profile，可通过 `options.profiles` 指定。工具必须使用宿主发出的原 invocation。
+
+接续长任务时先用 `ctx_expand({"view":"resume"})` 查看新近用户输入、回执与现行摘要样本。单独核对 `users`、`receipts`、`failures`、`phases` 时，可将 `nextBefore` 传入下一页的 `before`，每类 `limit` 为 1–16。样本默认使用 2048 token 的整页预算。只把回执当作历史证据；外部结果需用原工作身份核实。已知编号或版本时独立调用原文读取。
 
 ## Conversation 设置
 
@@ -48,7 +52,7 @@
 - 仍需图表 ID 时只标记用完的 #22。等 #21 的说明、全部参数与两份结果都用完，再提交剩余编号。可以分次标记；`arguments retained` 表示配对结果尚未标齐。若一次提齐，用 `#21-22,#24`，不要连带选择 #23。
 - 全组应用后，请求可用一条历史记录表示：`[completed tools #21: 2:catalog -> #22; 1:graph_form -> #24; arguments and results omitted; original in session]`。它只记录工具与来源对应关系，不带参数或返回正文。要核对参数，用工具名或已知内容通过 `ctx_search` 定位原文，再按命中版本 `ctx_expand`；请求替换不会再次执行插件。
 
-只有已完成、连续、唯一配对且结果明确成功的纯文本调用组才可这样移出；普通工具参数合计至少 1024 **UTF-8 字节**，这是避免替换短调用的独立门槛。每项均须离开保护区，且来源仍匹配、没有摘要覆盖。部分标记时，已应用的正文仍按项移出，保留原生配对及完整参数。队列只在全组可移出时才计入参数权重。含 `ctx_reduce` 回执的混合组可手动标齐；`ctx_compress`、`ctx_search`、`ctx_expand` 参与的组沿用各自处理。
+只有已完成、连续、唯一配对且结果明确成功的纯文本调用组才可这样移出；Agent 或用户明确标齐整组后，小参数调用也可以折叠。参数体积影响计量和推荐优先级。每项均须离开保护区，且来源仍匹配、没有摘要覆盖。部分标记时，已应用的正文仍按项移出，保留原生配对及完整参数。队列只在全组可移出时才计入参数权重。含 `ctx_reduce` 回执的混合组可手动标齐；`ctx_compress`、`ctx_search`、`ctx_expand` 参与的组沿用各自处理。
 
 ### 计量和提醒如何启用
 
@@ -87,7 +91,7 @@ console.log(await service.changes());
 {"id":"keep-boundary","tags":"Compaction:2","replacementText":"重开 Session 时沿用原身份；写入结果未知时先核对原回执。"}
 ```
 
-整块替代生效后，以回执的 `blockId` 定位新块，可以继续改写。也可用 `Compaction:2-3` 合并两块；区间按块编号展开，先核对实际覆盖的来源连续。移出新块后，旧摘要和原文仍可用 `ctx_search` 定位、用 `ctx_expand` 按版本回读。仅为核对一项依据时，直接回读那一页即可。
+整块替代生效后，以回执的 `blockId` 定位新块，可以继续改写。也可用 `Compaction:2-3` 合并两块；区间按块编号展开，先核对实际覆盖的来源。用户纠偏、仍在使用的协作输入会分别保留，成功的纯管理组与已确认折叠的旧工具可跨过。若出现断口，按编号回读业务内容，再选择补齐或分段。遇到宿主摘要边界请分别整理。移出新块后，旧摘要和原文仍可用 `ctx_search` 定位、用 `ctx_expand` 按版本回读。仅为核对一项依据时，直接回读那一页即可。
 
 整理 P1 时由主 Agent 自写 `replacementText` 或使用 `ctx_reduce`。同时提交 `Compaction:N` 与 `instructions` 会在启动辅助任务前被拒绝。需要委托处理原文时，显式选择原消息编号。
 
@@ -154,7 +158,7 @@ Force 优先使用当前请求的可信计量，缺少计量时参考本轮投�
 
 `service.search({query, mode, limit, maxChars, tokenLimit, cursor, includeResident, kinds, role})` 返回命中附近片段、固定版本、来源关系和 UTF-16 回读坐标。`sourceGroups` 按来源关联本页命中；同源产物不作独立事实计数。`service.expand({id, version, offset, limit, tokenLimit})` 返回有界正文与 nextOffset。Agent 的 `ctx_search` 公开 `query`、`mode`、`limit`、`maxChars`、`tokenLimit`、`cursor` 和 `includeResident`；`kinds`、`role` 是服务端过滤参数。对 P1–P4 命中，展开 hit 本身会读到派生文字。要核对它的依据，从 `hit.sourceRefs` 选择原文引用，仅将其 `id`、`version` 传入 `ctx_expand`，用原文自己的坐标继续阅读。版本或索引视图变化使旧游标失效时，以原查询重新定位。
 
-从 `hit.readHint` 选起点和预算，把 `id`、`version`、`readHint.offset`、`readHint.tokenLimit` 传给 `ctx_expand`。预计终点 `estimatedEnd` 仅用于规划；接着读请改用实际的 `nextOffset`。已知当前编号也可直接按 `tag` 读。按最终工具 JSON 限制预算，`estimated` 区分估算与当前配置的计数器。工具标记和 Provider 包装另计。详见[渐进式阅读](CONTEXT-RETRIEVAL.md#当前接入)。
+从 `hit.readHint` 选起点和预算，把 `id`、`version`、`readHint.offset`、`readHint.tokenLimit` 传给 `ctx_expand`。预计终点 `estimatedEnd` 仅用于规划；接着读请改用实际的 `nextOffset`。已知当前编号也可直接按 `tag` 读。`ctx_expand` 按当前可读材料和版本分页，搜索索引尚未覆盖该文档时也可使用。按最终工具 JSON 限制预算，`estimated` 区分估算与当前配置的计数器。工具标记和 Provider 包装另计。详见[渐进式阅读](CONTEXT-RETRIEVAL.md#当前接入)。
 
 每次调用重验当前 scope；索引覆盖 complete 和查询 scanComplete 独立表达。覆盖不完整时，`indexing.remainingDocuments` 说明尚未完成索引的文档数，按 `indexing.action` 去掉游标重新查询可取新视图。当前默认保留并标记驻留材料；可显式关闭 includeResident。
 

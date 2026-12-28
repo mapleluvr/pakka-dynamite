@@ -1,7 +1,27 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { Readable } from "node:stream";
 import { createDynamite, createDynamiteTools } from "../index.ts";
 import { fixture, activate, smallConfig, raw, wireText } from "./helpers/pakka-fixture.mjs";
+
+test("local HTTP recorder preserves tool arguments even when UTF-8 spans chunks", async () => {
+  const payload = { model: "local", messages: [{ code: "中😀abc" }] };
+  const bytes = Buffer.from(JSON.stringify(payload));
+  const f = await fixture("pair-utf8");
+  try {
+    async function* chunks() {
+      const pivot = bytes.indexOf("😀") + 1;
+      yield bytes.subarray(0, pivot);
+      await new Promise(resolve => setTimeout(resolve, 30));
+      yield bytes.subarray(pivot);
+    }
+    const response = await fetch(f.endpoint, { method: "POST", body: Readable.from(chunks()), duplex: "half" });
+    await response.text();
+    assert.deepEqual(f.requests, [payload]);
+  } finally {
+    await f.close();
+  }
+});
 
 test("Pakka: edit the script once, keep the result, then read original fields after restart", async () => {
   const script = "unique-pair-source-" + "中😀abc".repeat(4000);
@@ -43,7 +63,15 @@ test("Pakka: edit the script once, keep the result, then read original fields af
     assert.equal(f.requests.length, 4);
     assert.match(wireText(f.requests[2]), /queued/);
     assert.ok(JSON.stringify(f.requests[2]).includes(script));
+    const verifyCalls = request => {
+      const calls = request.messages.filter(m => m.role==="assistant" && m.tool_calls?.length);
+      assert.deepEqual(calls.map(m=>m.tool_calls[0].function.name),["ctx_compress","ctx_expand"]);
+      for (const m of calls) assert(!m.content?.length, "an ordinal must not be an Assistant text part");
+      const result = request.messages.find(m => m.role==="tool" && m.tool_call_id===calls.at(-1).tool_calls[0].id);
+      assert.match(result.content,/^\[#7\] \[call #6\]/);
+    };
     const sent = f.requests[3];
+    verifyCalls(sent);
     assert.match(wireText(sent), /dynamite-holder/);
     assert.match(wireText(sent), /graph-id/);
     assert.ok(!JSON.stringify(sent).includes(script));
@@ -63,6 +91,8 @@ test("Pakka: edit the script once, keep the result, then read original fields af
     await next.connect("ui", ["input.submit"]).submit({ key: "again", text: "continue" });
     await next.waitForIdle();
     assert.match(wireText(f.requests.at(-1)), /dynamite-holder/);
+    verifyCalls(f.requests.at(-1));
+    assert.match(wireText(f.requests.at(-1)), /\[prev assistant: #8\] continue/);
     assert.ok(!JSON.stringify(f.requests.at(-1)).includes(script));
     assert.equal(executions, 1);
     assert.equal((await service.editPairs(edit)).edits[0].state, "applied");

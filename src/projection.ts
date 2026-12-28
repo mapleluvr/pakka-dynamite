@@ -20,14 +20,16 @@ import {
 	tagVisibleText,
 } from "./entries.ts";
 import { contentFingerprint } from "./compressor.ts";
-import { spentCallRanges, toolGroups, type SpentCallRange } from "./step-feedback.ts";
+import { projectToolHistory, type EditedRange } from "./core/tool-pairs.ts";
+import type { SpentCallRange } from "./step-feedback.ts";
+import { callHint, createOrdinalPlan, ordinalHeader, type ProseAddress } from "./core/ordinal.ts";
 import type { ReduceTargetRecord } from "./store.ts";
-import { intersectsProtected } from "./protected-tail.ts";
+import { coverageOf, projectionPrefix, sourceRefusal, splitNativePair, replacementRuns as splitRuns } from "./core/index.ts";
 
 export type ProjectionBlock = {
 	blockId: number;
 	originalBlockIds: string[];
-	change?: { preservedUserIds?: string[] };
+	change?: { preservedUserIds?: string[]; preservedCustomIds?: string[] };
 	text: string;
 	verified: boolean;
 	sourceFingerprint?: string;
@@ -51,6 +53,7 @@ export type ProjectionState = {
 	reducedEntries: ReadonlySet<string>;
 	/** Only new assistant marks may carry a proof for a complete interaction. */
 	callMarks?: readonly ReduceTargetRecord[];
+	addresses?: ReadonlyMap<string, string>;
 };
 
 export type VisibleEntry = {
@@ -82,9 +85,20 @@ export type PendingBlockReason =
 	| "protected"
 	| "incomplete-tool-pair"
 	| "out-of-prefix";
+
+/** Only routing metadata travels with the patch, never a second copy of its payload. */
+export type ReceiptSlot = { ordinal: number; call?: string; addresses: ProseAddress[] };
+export function receiptHeader(slot: ReceiptSlot, hint?: string) {
+	return ordinalHeader(slot.ordinal, callHint(slot.call, hint), slot.addresses);
+}
+
 export type ProjectionOutcome = {
+	/** First source ID and provenance of each non-native tool carrier. */
+	toolFallbacks?: ReturnType<typeof projectToolHistory>["fallback"];
 	messages: MessageLike[];
-	entryPatches: { entryId: string; messages: MessageLike[] }[];
+	entryPatches: { entryId: string; messages: MessageLike[]; receipt?: ReceiptSlot }[];
+	omissions: SpentCallRange[];
+	addressBindings?: [string,string][];
 	spentCalls: SpentCallRange[];
 	/** Blocks actually substituted into this request. */
 	appliedBlockIds: number[];
@@ -104,16 +118,7 @@ function blockMarker(blockId: number): string {
 
 /** One evidence span can own several disjoint runs. Only its first run carries prose. */
 export function replacementRuns(block: ProjectionBlock): string[][] {
-	const retained = new Set(block.change?.preservedUserIds);
-	if (!retained.size) return [block.originalBlockIds];
-	const runs: string[][] = [];
-	let run: string[] | undefined;
-	for (const id of block.originalBlockIds) {
-		if (retained.has(id)) { run = undefined; continue; }
-		if (!run) runs.push(run = []);
-		run.push(id);
-	}
-	return runs;
+	return splitRuns(block.originalBlockIds, new Set([...(block.change?.preservedUserIds ?? []), ...(block.change?.preservedCustomIds ?? [])]));
 }
 
 /** Produce one host order independently of operation type or application time. */
@@ -140,11 +145,7 @@ export function orderedReplacements<T extends { sourceEntryIds: readonly string[
 export function coveredEntryIds(
 	blocks: readonly ProjectionBlock[],
 ): Set<string> {
-	const ids = new Set<string>();
-	for (const block of blocks) {
-		for (const run of replacementRuns(block)) for (const id of run) ids.add(id);
-	}
-	return ids;
+	return coverageOf(blocks, replacementRuns);
 }
 
 /** A compaction block becomes one user-role message, as the host does for summaries. */
@@ -193,66 +194,6 @@ function alignMessages(
  * single policy shared by the projection prefix and the compressor's candidate
  * scan.
  */
-function nativeToolCallIds(message: MessageLike): string[] {
-	if (message.role !== "assistant" || !Array.isArray(message.content))
-		return [];
-	return message.content.flatMap((part) =>
-		part &&
-		typeof part === "object" &&
-		part.type === "toolCall" &&
-		typeof part.id === "string"
-			? [part.id]
-			: [],
-	);
-}
-
-function nativeToolResultId(message: MessageLike): string | undefined {
-	return message.role === "toolResult" && typeof message.toolCallId === "string"
-		? message.toolCallId
-		: undefined;
-}
-
-/**
- * Checks Pi-native call/result associations in the current visible projection.
- * A block must cover both sides of every association it touches.
- */
-function hasCompleteNativeToolPairs(
-	block: ProjectionBlock,
-	visible: readonly VisibleEntry[],
-): boolean {
-	// Check each real replacement: preserving a turn in a source span can
-	// separate two previously adjacent pieces of the same native group.
-	const owner = new Map<string, number>();
-	for (const [index, ids] of replacementRuns(block).entries())
-		for (const id of ids) owner.set(id, index);
-	const calls = new Map<string, Set<string>>();
-	const results = new Map<string, Set<string>>();
-	for (const entry of visible) {
-		for (const message of entry.messages) {
-			for (const callId of nativeToolCallIds(message)) {
-				const ids = calls.get(callId) ?? new Set<string>();
-				ids.add(entry.entryId);
-				calls.set(callId, ids);
-			}
-			const resultId = nativeToolResultId(message);
-			if (!resultId) continue;
-			const ids = results.get(resultId) ?? new Set<string>();
-			ids.add(entry.entryId);
-			results.set(resultId, ids);
-		}
-	}
-
-	const ids = new Set([...calls.keys(), ...results.keys()]);
-	for (const id of ids) {
-		const callEntries = calls.get(id) ?? new Set<string>();
-		const resultEntries = results.get(id) ?? new Set<string>();
-		if (callEntries.size === 0 || resultEntries.size === 0) continue;
-		const associated = [...callEntries, ...resultEntries];
-		if (associated.some(entryId => owner.get(entryId) !== owner.get(associated[0]))) return false;
-	}
-	return true;
-}
-
 export function blockContentMatches(block: ProjectionBlock, visible: readonly VisibleEntry[]): boolean {
 	const positions = new Map(visible.map((e,i) => [e.entryId,i]));
 	const resolve = (ids: readonly string[]): MessageLike[] | undefined => {
@@ -275,24 +216,19 @@ export function blockReadiness(
 	boundaryIds: ReadonlySet<string>,
 	visible: readonly VisibleEntry[] = [],
 ): { ready: true } | { ready: false; reason: PendingBlockReason } {
-	if (!block.verified) return { ready: false, reason: "unverified" };
-	if (!block.originalBlockIds.every((id) => visibleIds.has(id)))
-		return { ready: false, reason: "missing-source" };
-	// A block written before the boundary rule existed (or by an older build) may
-	// claim a host summary as its source: it must never apply again.
-	if (intersectsProtected(block.originalBlockIds, boundaryIds))
-		return { ready: false, reason: "boundary-source" };
-	if (intersectsProtected(block.originalBlockIds, protectedIds))
-		return { ready: false, reason: "protected" };
-	const retained = block.change?.preservedUserIds;
-	if (retained?.length) {
+	const reason = sourceRefusal(block.verified, block.originalBlockIds, visibleIds, protectedIds, boundaryIds);
+	if (reason) return { ready: false, reason };
+	const {preservedUserIds: users = [], preservedCustomIds: custom = []} = block.change ?? {};
+	if (users.length + custom.length >= block.originalBlockIds.length) return {ready:false, reason:"content-changed"};
+	for (const [retained,role] of [[users,"user"], [custom,"custom"]] as const) {
+		if (!retained.length) continue;
 		const ids = new Set(retained), span = new Set(block.originalBlockIds);
-		const users = visible.filter(e => ids.has(e.entryId));
-		if (users.length !== retained.length || retained.length >= block.originalBlockIds.length ||
-			users.some((e,i) => e.entryId !== retained[i] || !span.has(e.entryId) ||
-				!e.messages.every(m => m.role === "user"))) return {ready:false, reason:"content-changed"};
+		const entries = visible.filter(e => ids.has(e.entryId));
+		if (entries.length !== retained.length ||
+			entries.some((e,i) => e.entryId !== retained[i] || !span.has(e.entryId) ||
+				!e.messages.length || !e.messages.every(m => m.role === role))) return {ready:false, reason:"content-changed"};
 	}
-	if (!hasCompleteNativeToolPairs(block, visible))
+	if (splitNativePair(replacementRuns(block), visible))
 		return { ready: false, reason: "incomplete-tool-pair" };
 	if (!blockContentMatches(block, visible)) return { ready: false, reason: "content-changed" };
 	return { ready: true };
@@ -323,30 +259,8 @@ export function selectAppliedBlocks(
 	pending: { blockId: number; reason: PendingBlockReason }[];
 } {
 	const ordered = sourceOrderedBlocks(blocks, visible);
-	const applied: ProjectionBlock[] = [];
-	const pending: { blockId: number; reason: PendingBlockReason }[] = [];
-	let prefixClosed = false;
-
-	for (const block of ordered) {
-		if (prefixClosed) {
-			pending.push({ blockId: block.blockId, reason: "out-of-prefix" });
-			continue;
-		}
-		const readiness = blockReadiness(
-			block,
-			visibleIds,
-			protectedIds,
-			boundaryIds,
-			visible,
-		);
-		if (!readiness.ready) {
-			pending.push({ blockId: block.blockId, reason: readiness.reason });
-			prefixClosed = true;
-			continue;
-		}
-		applied.push(block);
-	}
-	return { applied, pending };
+	return projectionPrefix(ordered, block =>
+		blockReadiness(block, visibleIds, protectedIds, boundaryIds, visible));
 }
 
 /**
@@ -359,7 +273,7 @@ export function project(input: {
 	/** Messages used only to align context-hook entries that are not model-visible. */
 	alignmentEntries?: VisibleEntry[];
 	/** Group replacement permitted only for this exact, completely aligned request. */
-	edited?: SpentCallRange[];
+	edited?: EditedRange[];
 	state: ProjectionState;
 	protectedIds: ReadonlySet<string>;
 	/** Entry ids that are host-written summary boundaries (never rewritten). */
@@ -401,7 +315,7 @@ export function project(input: {
 	if (!alignment.ok) {
 		return {
 			messages,
-			entryPatches: [], spentCalls: [],
+			entryPatches: [], spentCalls: [], omissions: [],
 			appliedBlockIds: [],
 			pendingBlocks: pending,
 			omittedEntries: [],
@@ -428,53 +342,26 @@ export function project(input: {
 
 	// An extra tail can contain another result. Recheck proofs against the
 	// actual hook messages, including changes introduced by other plugins.
-	const spent = new Map<string, SpentCallRange>();
-	if (input.edited?.length && totalExpected === messages.length) {
-		const entries = new Map(alignmentEntries.map(e=>[e.entryId,e]));
-		for (const range of input.edited) {
-			if (range.sourceEntryIds.some(id=>!visibleIds.has(id)||blockByEntry.has(id)||!entries.has(id)||protectedIds.has(id))) continue;
-			for (const id of range.sourceEntryIds) spent.set(id,range);
-		}
-	}
-	if (state.callMarks?.some(t => t.kind === "message" && t.callGroup) && totalExpected === messages.length) {
-		let offset = 0;
-		const effective = alignmentEntries.map(entry => {
-			const start = offset;
-			offset += entry.messages.length;
-			return {...entry, messages: messages.slice(start, offset)};
-		});
-		for (const range of spentCallRanges(effective, state.callMarks, protectedIds, new Set(blockByEntry.keys()))) {
-			if (range.sourceEntryIds.every(id => visibleIds.has(id) && state.reducedEntries.has(id)))
-				for (const id of range.sourceEntryIds) spent.set(id, range);
-		}
-	}
-
+	const { spent, patchesById, fallback } = projectToolHistory({
+		entries:alignmentEntries, messages, edited:input.edited, visible:visibleIds, protectedIds,
+		covered:blockByEntry, reduced:state.reducedEntries, marks:state.callMarks,
+		allowArguments:() => false,
+	});
 	const spentCalls = [...new Set(spent.values())];
 	orderedReplacements(visible, [
 		...applied.flatMap(b => replacementRuns(b).map(sourceEntryIds => ({sourceEntryIds}))), ...spentCalls,
 		...(state.history?.runs ?? []),
 	], protectedIds);
-	// A signed reply can bind even an empty thinking block to the original text.
-	// Compute addresses from surviving entries on each projection, never from a
-	// self-reported number or a stale association after a range has left the view.
-	const pendingAddresses: number[] = [];
-	let carriers: Set<string> | undefined;
-	function isCarrier(id: string) {
-		if (totalExpected !== messages.length) return false;
-		if (!carriers) {
-			carriers = new Set();
-			for (const g of toolGroups(alignmentEntries)) {
-				const group = alignmentEntries.slice(g.start, g.start + 1 + g.calls.length);
-				if (group.every(e => visibleIds.has(e.entryId) && !blockByEntry.has(e.entryId) && !spent.has(e.entryId))) {
-					const receipt = group.slice(1).find(e => !state.reducedEntries.has(e.entryId));
-					if (receipt) carriers.add(receipt.entryId);
-				}
-			}
-		}
-		return carriers.has(id);
-	}
+	const plan = createOrdinalPlan(totalExpected === messages.length ? alignmentEntries : [], {
+		retained: id => visibleIds.has(id) && !blockByEntry.has(id) && !spent.has(id),
+		delivered: state.addresses,
+	});
+	const receipts = new Map<string, ReceiptSlot>();
+	const addressBindings: [string,string][] = [];
+	const omissions: SpentCallRange[] = [];
+	const single = new Set(visible.filter(entry => entry.messages.length === 1).map(entry => entry.entryId));
 	for (let index = 0; index < messages.length; index += 1) {
-		const message = messages[index];
+		let message = messages[index];
 		if (index >= totalExpected) {
 			out.push(message);
 			continue;
@@ -516,41 +403,75 @@ export function project(input: {
 			continue;
 		}
 
+		const edited=patchesById.get(entryId);
+		if (edited) {
+			message=edited;
+			omittedEntries.push(entryId);
+		}
 		const ordinal = ordinalByEntry.get(entryId);
 		if (ordinal === undefined) {
 			out.push(message);
 			continue;
 		}
 
+		const call = plan.call(entryId);
 		if (state.reducedEntries.has(entryId)) {
+			const marker = `[#${ordinal} omitted]` + (call ? " " + callHint(call) : "");
+			if (message.role === "assistant") {
+				const parts = Array.isArray(message.content) ? message.content : [];
+				if (!parts.some(p => p.type === "toolCall")) {
+					// A native patch cannot change roles. Only an independent text source
+					// can leave as a checked replacement; never split a host contribution.
+					if (!single.has(entryId) || protectedIds.has(entryId) ||
+						parts.some(p => p.type !== "text" && p.type !== "thinking")) {
+						native(entryId, message);
+						continue;
+					}
+					omittedEntries.push(entryId);
+					omissions.push({ sourceEntryIds:[entryId], summary:marker });
+					out.push({ role:"user", content:[{type:"text",text:marker}], timestamp:message.timestamp });
+					continue;
+				}
+				if (message.api === "anthropic-messages" && parts.some(p => p.type === "thinking" && p.thinkingSignature?.trim())) {
+					native(entryId, message);
+					continue;
+				}
+			}
 			omittedEntries.push(entryId);
-			const omittedMarker = `[#${ordinal} omitted]`;
-			native(entryId, markedText(message) === omittedMarker ? message : blankVisibleText(message, omittedMarker));
+			native(entryId, blankVisibleText(message, marker));
 			continue;
 		}
 
-		if (message.role === "assistant" && message.api === "anthropic-messages" && Array.isArray(message.content) &&
-			message.content.some(p => p.type === "thinking" && p.thinkingSignature?.trim())) {
+		if (message.role === "assistant") {
 			native(entryId, message);
-			if (message.stopReason !== "aborted" && message.stopReason !== "error" &&
-				message.content.some(p => p.type === "text" && p.text?.trim()) &&
-				!message.content.some(p => p.type === "toolCall") &&
-				!message.content.at(-1)?.text?.trimEnd().endsWith(`\n\n[#${ordinal}]`))
-				pendingAddresses.push(ordinal);
+			if (single.has(entryId)) plan.observe(entryId, ordinal, message,
+				message.api === "openai-responses" || message.api === "openai-codex-responses");
 			continue;
 		}
-		let marker = `[#${ordinal}] `;
-		if (message.role === "toolResult" && pendingAddresses.length && isCarrier(entryId)) {
-			marker += `[prior signed assistant replies in order: ${pendingAddresses.map(n => `#${n}`).join(", ")}; use these entry numbers over self-tags] `;
-			pendingAddresses.length = 0;
+		const addresses = single.has(entryId) && (message.role !== "toolResult" || call)
+			? plan.take(entryId, message.role) : [];
+		for (const {source} of addresses) {
+			if (!state.addresses?.has(source)) addressBindings.push([source,entryId]);
 		}
-		native(entryId, markedText(message).startsWith(marker) ? message : tagVisibleText(message, marker));
+		if (message.role === "toolResult" && single.has(entryId)) {
+			const slot = { ordinal, call, addresses };
+			receipts.set(entryId, slot);
+			native(entryId, tagVisibleText(message, receiptHeader(slot)));
+		} else {
+			const marker = ordinalHeader(ordinal, undefined, addresses);
+			native(entryId, !addresses.length && markedText(message).startsWith(marker) ? message : tagVisibleText(message, marker));
+		}
 		tagged += 1;
 	}
 
 	return {
 		messages: out,
-		entryPatches: [...patches].map(([entryId,messages]) => ({entryId,messages})),
+		entryPatches: [...patches].map(([entryId,messages]) => ({
+			entryId, messages, ...(receipts.has(entryId) ? {receipt:receipts.get(entryId)} : {}),
+		})),
+		omissions,
+		...(addressBindings.length ? {addressBindings} : {}),
+		...(fallback.size ? { toolFallbacks:fallback } : {}),
 		spentCalls,
 		appliedBlockIds: applied.map((block) => block.blockId),
 		pendingBlocks: pending,

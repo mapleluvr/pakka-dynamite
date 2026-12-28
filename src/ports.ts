@@ -103,7 +103,7 @@ export type WorkCheckpoint = {
 };
 export type AppendReceipt =
 	| { status: "committed"; version: string }
-	| { status: "failed" | "unknown"; error: string };
+	| { status: "failed" | "unknown" | "conflict"; error: string };
 export type RuntimePorts = {
 	/** Atomically revalidate basis/job, check version, physically persist records. */
 	append: (input: {
@@ -114,6 +114,8 @@ export type RuntimePorts = {
 		job?: CompressionJob;
 		attemptIds?: readonly string[];
 		checkpoint?: WorkCheckpoint;
+		/** Only a known non-commit can be rebased against a newly validated snapshot. */
+		retryConflict?: boolean;
 	}) => AppendReceipt | Promise<AppendReceipt>;
 	createJob: (scope: CompressionScope) => CompressionJob | Promise<CompressionJob>;
 	/** Optional non-active audit/quarantine. Cannot activate returned data. */
@@ -124,7 +126,7 @@ export type HostBase = {
 	ports: RuntimePorts;
 	now?: () => string;
 };
-export type EntryPatch = { entryId: string; messages: MessageLike[] };
+export type EntryPatch = { entryId: string; messages: MessageLike[]; receipt?: import("./projection.ts").ReceiptSlot };
 export type SummaryRange = {
 	sourceEntryIds: string[];
 	text?: string;
@@ -137,6 +139,10 @@ export type ProjectionResult = {
 	basis: unknown;
 	artifactVersion: string;
 	entryPatches: EntryPatch[];
+	/** Standalone spent replies require a host range, not a role-changing content patch. */
+	omissions?: import("./step-feedback.ts").SpentCallRange[];
+	/** New source/carrier associations in this display plan. */
+	addressBindings?: [string,string][];
 	/** Optional annotation allowance below the configured Force line. */
 	maxHintChars?: number;
 	pressure?: import("./application-policy.ts").PressureReview;

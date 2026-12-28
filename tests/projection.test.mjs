@@ -47,7 +47,83 @@ test("a previously spent call cannot also occupy its new History Cut range",()=>
   assert.deepEqual(projected.messages.map(m=>m.content[0].text),["CUT","[#3] keep"]);
 });
 
-test("signed Anthropic prose is immutable; address only on a still-present complete tool group", () => {
+test("prose uses the next persistent carrier; preserve quoted tags and decline structured data", () => {
+	const inputs = [
+		msg("assistant","[#30] cited [#6]"),
+		msg("assistant","reply\n\n[#89]"),
+		msg("custom","collaboration"),
+		msg("assistant",'{"key":1}'),
+		msg("assistant","example:\n```\n[#8]"),
+		{...msg("assistant","interrupted"),stopReason:"aborted"},
+		{role:"assistant",api:"openai-responses",content:[{type:"text",text:"thinking aloud",textSignature:JSON.stringify({id:"x",v:1,phase:"commentary"})}]},
+		msg("user","continue"),
+	];
+	const before = structuredClone(inputs);
+	const projected = projectMessages(inputs,emptyState);
+	assert.deepEqual(projected.messages.filter(m=>m.role==="assistant"), before.filter(m=>m.role==="assistant"));
+	assert.equal(projected.messages[2].content[0].text,"[#3] [prev assistant: #1,#2; trailing #89 is stale in #2] collaboration");
+	assert.equal(projected.messages[7].content[0].text,"[#8] continue");
+	assert.deepEqual(inputs,before);
+});
+
+test("native calls get their addresses from verified results, including reversed and reduced results", () => {
+	const call = {role:"assistant",stopReason:"toolUse",content:["a","b"].map(id=>({type:"toolCall",id,name:"read",arguments:{id}}))};
+	const result = id => ({...msg("toolResult","evidence"),toolName:"read",toolCallId:id,isError:false});
+	const inputs = [msg("assistant","ready"),call,result("b"),result("a")];
+	const out = projectMessages(inputs,emptyState).messages;
+	assert.deepEqual(out[1],call);
+	assert.equal(out[2].content[0].text,"[#3] [call #2/2] [prev assistant: #1] evidence");
+	assert.equal(out[3].content[0].text,"[#4] [call #2/1] evidence");
+	const reduced=projectMessages(inputs,{...emptyState,reducedEntries:new Set(["e2","e3"])}).messages;
+	assert.deepEqual(reduced[1].content,call.content);
+	assert.equal(reduced[2].content[0].text,"[#3 omitted] [call #2/2]");
+	assert.equal(reduced[3].content[0].text,"[#4] [call #2/1] [prev assistant: #1] evidence");
+	for(const end of [[result("b")],[result("b"), result("b")],[result("b"),{...result("a"),toolName:"other"}]]) {
+		const broken=projectMessages([...inputs.slice(0,2),...end,msg("user","carry")],emptyState).messages;
+		assert.doesNotMatch(JSON.stringify(broken.slice(2,-1)),/\[call |prev assistant/);
+		assert.equal(broken.at(-1).content[0].text.includes("[prev assistant: #1]"),true);
+	}
+});
+
+test("an explicit reduction cannot inject an ordinal into a native signed tool turn or its original commentary", () => {
+	const call = {role:"assistant",api:"anthropic-messages",stopReason:"toolUse",content:[
+		{type:"thinking",thinking:"",thinkingSignature:"opaque"},
+		{type:"text",text:"[#1 omitted]"},
+		{type:"toolCall",id:"a",name:"read",arguments:{key:"x"}},
+	]};
+	const receipt={...msg("toolResult","[#2] real output"),toolName:"read",toolCallId:"a"};
+	const signed=projectMessages([call,receipt],{...emptyState,reducedEntries:new Set(["e1"])});
+	assert.deepEqual(signed.messages[0],call);
+	assert.equal(signed.messages[1].content[0].text,"[#2] [call #1] [#2] real output");
+	const plain = {...call,content:call.content.slice(1)};
+	const hidden=projectMessages([plain,receipt],{...emptyState,reducedEntries:new Set(["e1"])});
+	assert.deepEqual(hidden.messages[0].content,[call.content[2]]);
+	assert.equal(hidden.omissions.length,0);
+});
+
+test("a new protected tail or a compound source cannot be silently replaced as one spent reply", () => {
+	const state = {...emptyState,reducedEntries:new Set(["e1"])};
+	const answer = msg("assistant","keep this");
+	const safe=projectMessages([answer],state,new Set(["e1"]));
+	assert.deepEqual(safe.messages,[answer]);
+	assert.deepEqual(safe.omittedEntries,[]);
+	const messages=[answer,msg("assistant","same entry")];
+	const [entry]=visibleOf(messages);
+	const multi=project({messages,visible:[{...entry,messages}],state,protectedIds:new Set(),boundaryIds:new Set()});
+	assert.deepEqual(multi.messages,messages);
+	assert.deepEqual(multi.omissions,[]);
+});
+
+test("spent prose leaves a separate history marker, never a synthetic assistant", () => {
+	const p = projectMessages([msg("assistant","old"),msg("user","new")],{...emptyState,reducedEntries:new Set(["e1"])});
+	assert.equal(p.messages[0].role,"user");
+	assert.equal(p.messages[0].content[0].text,"[#1 omitted]");
+	assert.equal(p.messages[1].content[0].text,"[#2] new");
+	assert.deepEqual(p.entryPatches.map(e=>e.entryId),["e2"]);
+	assert.deepEqual(p.omissions,[{sourceEntryIds:["e1"],summary:"[#1 omitted]"}]);
+});
+
+test("signed and unsigned prose are immutable; a persistent user precedes the next complete tool group", () => {
   for (const suffix of ["", " [#2]"]) {
     const signed = {role:"assistant", api:"anthropic-messages", stopReason:"stop",
       content:[{type:"thinking",thinking:"",thinkingSignature:"TEST"},...text("Answer"+suffix)]};
@@ -58,15 +134,15 @@ test("signed Anthropic prose is immutable; address only on a still-present compl
     const messages = [signed,follow,call,result];
     const p = projectMessages(messages,emptyState);
     assert.deepEqual(p.messages[0],before);
-    assert.equal(p.messages[1].content[0].text,"[#2] keep this");
-    assert.match(p.messages[3].content[0].text,/assistant.*#1.*original/i);
+    assert.equal(p.messages[1].content[0].text,"[#2] [prev assistant: #1] keep this");
+    assert.equal(p.messages[3].content[0].text,"[#4] [call #3] original");
     assert.deepEqual(projectMessages(messages,emptyState).messages,p.messages);
     for (const group of [[signed,follow,result],[signed,follow,call,{...result, toolName:"wrong"}]])
       assert.doesNotMatch(projectMessages(group,emptyState).messages.at(-1).content[0].text,/assistant.*#1/i);
     const reduced = projectMessages(messages,{...emptyState,reducedEntries:new Set(["e1"])});
     assert.doesNotMatch(reduced.messages.at(-1).content[0].text,/assistant.*#1/i);
     const unsigned = {...signed,content:text("Answer")};
-    assert.match(projectMessages([unsigned],emptyState).messages[0].content[0].text,/^\[#1\]/);
+    assert.deepEqual(projectMessages([unsigned],emptyState).messages[0],unsigned);
   }
 });
 
@@ -96,7 +172,7 @@ test("source validation scans a span once and rejects gaps, stale proofs and ove
     assert.throws(()=>orderedReplacements(entries,invalid,new Set(["e9"])),/replacement/i);
 });
 
-test("raw messages are tagged with their ordinal", () => {
+test("user turns carry their own ordinal and the preceding prose address", () => {
 	const messages = [
 		msg("user", "hi"),
 		msg("assistant", "hello"),
@@ -106,9 +182,9 @@ test("raw messages are tagged with their ordinal", () => {
 	assert.equal(outcome.aligned, true);
 	assert.deepEqual(
 		outcome.messages.map((message) => message.content[0].text),
-		["[#1] hi", "[#2] hello", "[#3] again"],
+		["[#1] hi", "hello", "[#3] [prev assistant: #2] again"],
 	);
-	assert.equal(outcome.tagged, 3);
+	assert.equal(outcome.tagged, 2);
 });
 
 test("projection is idempotent: an already tagged message is not tagged twice", () => {
@@ -212,7 +288,7 @@ test("candidates that no trigger committed stay out of the request", () => {
 	const outcome = projectMessages(messages, emptyState);
 	assert.deepEqual(
 		outcome.messages.map((message) => message.content[0].text),
-		["[#1] one", "[#2] two"],
+		["[#1] one", "two"],
 	);
 });
 
@@ -596,10 +672,7 @@ test("blanking drops every part except the ones that keep the request valid", ()
 		reducedEntries: new Set(["e1"]),
 	});
 	const content = outcome.messages[0].content;
-	assert.equal(content.length, 2);
-	assert.deepEqual(content[0], { type: "text", text: "[#1 omitted]" });
-	assert.equal(content[1].type, "toolCall");
-	assert.equal(content[1].id, "call-1");
+	assert.deepEqual(content, [assistant.content[3]]);
 });
 
 test("blanking a tool result keeps its pairing id but drops images", () => {

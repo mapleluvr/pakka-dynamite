@@ -5,6 +5,7 @@
 import type { CompactionArtifacts } from "./artifacts.ts";
 import { contentFingerprint } from "./compressor.ts";
 import type { DynamiteConfig } from "./config.ts";
+import { coveredEntryIds } from "./projection.ts";
 import { changeReceipt } from "./context-change.ts";
 import type { MessageLike } from "./entries.ts";
 import {
@@ -277,7 +278,7 @@ export function buildProjectionInspection(input: {
 	);
 	const blockByEntry = new Map<string, BlockRecord>();
 	for (const block of committed) {
-		for (const id of block.originalBlockIds) blockByEntry.set(id, block);
+		for (const id of coveredEntryIds([block])) blockByEntry.set(id, block);
 	}
 	const queuedChangeByEntry = new Map<string, BlockRecord>();
 	const residualByEntry = new Map<string, { changeId: string; blockId: number }>();
@@ -287,13 +288,13 @@ export function buildProjectionInspection(input: {
 		const receipt = changeReceipt(block, snapshot);
 		if (receipt.state === "queued") {
 			queuedChanges.push(block);
-			for (const id of block.originalBlockIds) queuedChangeByEntry.set(id, block);
+			for (const id of coveredEntryIds([block])) queuedChangeByEntry.set(id, block);
 			for (const id of receipt.residualEntryIds) {
 				residualByEntry.set(id, { changeId: block.change.id, blockId: block.blockId });
 			}
 		}
 	}
-	const readyCandidateEntries = new Set(ready.flatMap((b) => b.originalBlockIds));
+	const readyCandidateEntries = coveredEntryIds(ready);
 	const usage = snapshot.frame.usage;
 	const occupancy =
 		usage?.tokens !== undefined &&
@@ -396,7 +397,7 @@ export function buildProjectionInspection(input: {
 			residentTokens = group.block
 				? Math.round(
 						(blockSummaryTokens * group.entryIds.length) /
-							Math.max(1, group.block.originalBlockIds.length),
+							Math.max(1, coveredEntryIds([group.block]).size),
 					)
 				: group.rawTokens;
 			projectedTokens = group.rawTokens;

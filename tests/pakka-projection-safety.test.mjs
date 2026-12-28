@@ -35,6 +35,10 @@ for (const mode of ["pair", "reduce", "native"]) {
       assert.equal(f.requests.length, before + 1);
       assert.doesNotMatch(wire, /LOCAL-ONLY|REPLY-3/);
       assert.equal(wire.match(/NEW-SUMMARY/g)?.length, 1);
+      if (mode==="pair") {
+        const shortened=f.requests.at(-1).messages.filter(m=>JSON.stringify(m).includes("shortened"));
+        assert.deepEqual(shortened.map(m=>m.role),["tool"]);
+      }
       const carrier = mode === "pair" ? "shortened" : mode === "reduce" ? "completed tools" : "omitted";
       assert.ok(wire.includes(carrier) && wire.indexOf(carrier) < wire.indexOf("NEW-SUMMARY"));
       if (mode === "native") {
